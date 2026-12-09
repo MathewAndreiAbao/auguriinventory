@@ -85,6 +85,7 @@ mod web {
         let unit = RwSignal::new("pcs".to_owned());
         let category = RwSignal::new(String::new());
         let categories = RwSignal::new(Vec::<Value>::new());
+        let stock_search = RwSignal::new(String::new());
 
         let login = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
@@ -167,23 +168,34 @@ mod web {
 
         view! {
             <main>
-                <header>"Auguri Cafe Inventory"</header>
-                <section>
-                    <p role="status">{move || notice.get()}</p>
+                <header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">"A"</span><div><strong>"Auguri Cafe"</strong><span>"Inventory"</span></div></div></header>
+                <section class="workspace">
+                    <p class="notice" role="status">{move || notice.get()}</p>
                     <Show when=move || token.get().is_empty() fallback=move || view! {
-                        <button type="button" disabled=move || busy.get() on:click=move |_| {
+                        <div class="workspace-heading"><div><h1>"Inventory overview"</h1><p>"Track stock, deliveries, and counts across your cafe."</p></div>
+                        <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| {
                             token.set(String::new());
                             notice.set(String::new());
-                        }>"Sign out"</button>
-                        <h2>"Current stock"</h2>
+                        }>"Sign out"</button></div>
+                        <nav class="workspace-nav" aria-label="Inventory sections"><a href="#stock">"Stock"</a><a href="#actions">"Record stock"</a><a href="#deliveries">"Deliveries"</a><a href="#counts">"Counts"</a></nav>
+                        <div class="metrics"><a href="#stock"><span>"Catalog items"</span><strong>{move || items.get().len()}</strong></a><a href="#deliveries"><span>"Delivery receipts"</span><strong>{move || deliveries.get().len()}</strong></a><a href="#counts"><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></a></div>
+                        <div class="dashboard-grid">
+                        <section class="panel" id="stock"><h2>"Current stock"</h2>
+                        <label class="search">"Search stock"<input type="search" placeholder="Item or location" on:input=move |event| stock_search.set(event_target_value(&event))/></label>
+                        <Show when=move || stock.get().is_empty()><p class="empty">"No stock recorded yet. Receive stock to see it here."</p></Show>
+                        <div class="table-wrap">
                         <table><thead><tr><th>"Item"</th><th>"Location"</th><th>"Quantity"</th></tr></thead>
-                        <tbody>{move || stock.get().into_iter().map(|row| view! {
+                        <tbody>{move || stock.get().into_iter().filter(|row| {
+                            let query = stock_search.get().trim().to_lowercase();
+                            name(&items.get(), field(row,"item_id")).to_lowercase().contains(&query)
+                                || name(&locations.get(), field(row,"location_id")).to_lowercase().contains(&query)
+                        }).map(|row| view! {
                             <tr><td>{name(&items.get(), field(&row,"item_id"))}</td>
                                 <td>{name(&locations.get(), field(&row,"location_id"))}</td>
                                 <td>{row["quantity"].to_string()}</td></tr>
-                        }).collect_view()}</tbody></table>
+                        }).collect_view()}</tbody></table></div></section>
                         <Show when=move || role.get() != "staff">
-                            <h2>"Add an item"</h2>
+                            <details class="panel catalog"><summary>"Add an item"</summary>
                             <form on:submit=move |event: leptos::ev::SubmitEvent| {
                                 event.prevent_default();
                                 write("/rest/v1/items?select=id",json!({"name":new_item.get_untracked(),"base_unit":unit.get_untracked(),
@@ -206,11 +218,11 @@ mod web {
                                     }).collect_view()}
                                 </select></label>
                                 <button disabled=move || busy.get()>"Add item"</button>
-                            </form>
+                            </form></details>
                         </Show>
-                        <h2>"Record stock"</h2>
+                        <section class="panel action-panel" id="actions"><h2>"Record stock"</h2><p class="hint">"Choose an action, item, and location to get started."</p>
                         <form on:submit=submit>
-                            <label>"Action"<select on:change=move |e| action.set(event_target_value(&e))>
+                            <label>"Action"<select prop:value=move || action.get() on:change=move |e| action.set(event_target_value(&e))>
                                 <option value="receive">"Receive"</option><option value="delivery">"Receive delivery"</option>
                                 <option value="use">"Use"</option><option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
@@ -244,12 +256,14 @@ mod web {
                             </Show>
                             <button disabled=move || busy.get()>"Save stock action"</button>
                         </form>
-                        <h2>"Delivery receipts and expiry dates"</h2>
+                        </section></div><div class="history-grid"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>
+                        <Show when=move || deliveries.get().is_empty()><p class="empty">"Delivery receipts will appear here."</p></Show>
                         <ul>{move || deliveries.get().into_iter().map(|row| view! {
                             <li>{format!("{} · {} · {}",name(&items.get(),field(&row["stock_movements"],"item_id")),
                                 field(&row,"supplier_name"),row["expires_on"].as_str().unwrap_or("No expiry date"))}</li>
                         }).collect_view()}</ul>
-                        <h2>"Stock counts"</h2>
+                        </section><section class="panel" id="counts"><h2>"Stock counts"</h2>
+                        <Show when=move || counts.get().is_empty()><p class="empty">"Submitted counts will appear here."</p></Show>
                         <ul>{move || counts.get().into_iter().map(|row| {
                             let id = StoredValue::new(field(&row,"id").to_owned());
                             let pending=row["approved_at"].is_null();
@@ -262,13 +276,14 @@ mod web {
                                 </Show>
                             </li> }
                         }).collect_view()}</ul>
+                        </section></div>
                     }>
-                        <h1>"Sign in"</h1>
+                        <div class="login-layout"><div class="login-intro"><h1>"Keep your cafe in stock."</h1><p>"Check what’s on hand, receive deliveries, and record stock changes in one place."</p></div><div class="login-card"><h2>"Sign in"</h2><p class="hint">"Use your Auguri Inventory account."</p>
                         <form on:submit=login>
                             <label>"Email"<input type="email" autocomplete="username" required on:input=move |e| email.set(event_target_value(&e))/></label>
                             <label>"Password"<input type="password" autocomplete="current-password" required prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e))/></label>
                             <button disabled=move || busy.get()>"Sign in"</button>
-                        </form>
+                        </form></div></div>
                     </Show>
                 </section>
             </main>
