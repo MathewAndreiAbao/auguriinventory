@@ -1,20 +1,284 @@
 #![forbid(unsafe_code)]
 
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    use leptos::prelude::*;
+mod web {
+    use gloo_net::http::Request;
+    use leptos::{prelude::*, task::spawn_local};
+    use serde_json::{Value, json};
 
-    leptos::mount::mount_to_body(|| {
+    const URL: &str = "https://xlgfdojzriwxxafqevol.supabase.co";
+    const KEY: &str = "sb_publishable_qg0LVE3Qwrfwz9MQJzRphg_q-StbuyX";
+
+    async fn request(path: &str, token: &str, body: Option<Value>) -> Result<Value, String> {
+        let url = format!("{URL}{path}");
+        let mut request = if body.is_some() { Request::post(&url).header("Prefer", "return=representation") } else { Request::get(&url) };
+        request = request.header("apikey", KEY);
+        if !token.is_empty() {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        let response = match body {
+            Some(body) => request.json(&body).map_err(|error| error.to_string())?.send().await,
+            None => request.send().await,
+        }.map_err(|_| "Could not connect to Supabase.".to_owned())?;
+        let status = response.status();
+        if status == 204 { return Ok(Value::Null); }
+        let data: Value = response.json().await.map_err(|_| "Unexpected response.".to_owned())?;
+        if status >= 400 {
+            return Err(data["message"].as_str().or(data["msg"].as_str())
+                .unwrap_or("The request could not be completed.").to_owned());
+        }
+        Ok(data)
+    }
+
+    fn field<'a>(row: &'a Value, name: &str) -> &'a str {
+        row[name].as_str().unwrap_or_default()
+    }
+
+    fn rows(data: Value) -> Vec<Value> {
+        data.as_array().cloned().unwrap_or_default()
+    }
+
+    async fn refresh(token: &str, inventory: RwSignal<Vec<Value>>, items: RwSignal<Vec<Value>>,
+        locations: RwSignal<Vec<Value>>, counts: RwSignal<Vec<Value>>, deliveries: RwSignal<Vec<Value>>) -> Result<(), String> {
+        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit&archived_at=is.null&order=name", token, None).await?);
+        let places = rows(request("/rest/v1/locations?select=id,name&order=name", token, None).await?);
+        let stock = rows(request("/rest/v1/v_current_stock?select=*", token, None).await?);
+        let submitted = rows(request("/rest/v1/stock_counts?select=*&order=submitted_at.desc&limit=40", token, None).await?);
+        let receipts = rows(request("/rest/v1/delivery_receipts?select=*,stock_movements(item_id,quantity)&order=expires_on.asc.nullslast&limit=100", token, None).await?);
+        items.set(catalog);
+        locations.set(places);
+        inventory.set(stock);
+        counts.set(submitted);
+        deliveries.set(receipts);
+        Ok(())
+    }
+
+    fn name(rows: &[Value], id: &str) -> String {
+        rows.iter().find(|row| field(row, "id") == id)
+            .map(|row| field(row, "name").to_owned()).unwrap_or_else(|| "Unknown".into())
+    }
+
+    #[component]
+    pub fn App() -> impl IntoView {
+        let token = RwSignal::new(String::new());
+        let email = RwSignal::new(String::new());
+        let password = RwSignal::new(String::new());
+        let role = RwSignal::new(String::new());
+        let notice = RwSignal::new(String::new());
+        let busy = RwSignal::new(false);
+        let items = RwSignal::new(Vec::<Value>::new());
+        let locations = RwSignal::new(Vec::<Value>::new());
+        let stock = RwSignal::new(Vec::<Value>::new());
+        let counts = RwSignal::new(Vec::<Value>::new());
+        let deliveries = RwSignal::new(Vec::<Value>::new());
+        let item = RwSignal::new(String::new());
+        let location = RwSignal::new(String::new());
+        let destination = RwSignal::new(String::new());
+        let action = RwSignal::new("receive".to_owned());
+        let quantity = RwSignal::new(String::new());
+        let supplier = RwSignal::new(String::new());
+        let invoice = RwSignal::new(String::new());
+        let expiry = RwSignal::new(String::new());
+        let cost = RwSignal::new(String::new());
+        let new_item = RwSignal::new(String::new());
+        let default_location = RwSignal::new(String::new());
+        let unit = RwSignal::new("pcs".to_owned());
+        let category = RwSignal::new(String::new());
+        let categories = RwSignal::new(Vec::<Value>::new());
+
+        let login = move |event: leptos::ev::SubmitEvent| {
+            event.prevent_default();
+            if busy.get_untracked() { return; }
+            busy.set(true);
+            notice.set("Signing in…".into());
+            spawn_local(async move {
+                let result = async {
+                    let data = request("/auth/v1/token?grant_type=password", "", Some(json!({
+                        "email": email.get_untracked(), "password": password.get_untracked()
+                    }))).await?;
+                    let access = field(&data, "access_token").to_owned();
+                    let user = field(&data["user"], "id");
+                    let profiles = rows(request(&format!("/rest/v1/profiles?select=role,active&id=eq.{user}"), &access, None).await?);
+                    let profile = profiles.first().filter(|profile| profile["active"] == true)
+                        .ok_or_else(|| "Ask your manager to activate your inventory profile.".to_owned())?;
+                    refresh(&access, stock, items, locations, counts, deliveries).await?;
+                    categories.set(rows(request("/rest/v1/categories?select=id,name&order=name",&access,None).await?));
+                    role.set(field(profile, "role").to_owned());
+                    token.set(access);
+                    Ok::<_, String>(())
+                }.await;
+                password.set(String::new());
+                notice.set(result.err().unwrap_or_default());
+                busy.set(false);
+            });
+        };
+
+        let write = move |path: &'static str, payload: Value| {
+            if busy.get_untracked() { return; }
+            busy.set(true);
+            notice.set("Saving…".into());
+            spawn_local(async move {
+                let access = token.get_untracked();
+                let result = request(path, &access, Some(payload)).await;
+                match result {
+                    Ok(_) => match refresh(&access, stock, items, locations, counts, deliveries).await {
+                        Ok(()) => notice.set("Saved.".into()),
+                        Err(error) => notice.set(format!("Saved. Refresh failed: {error}")),
+                    },
+                    Err(error) => notice.set(error),
+                }
+                busy.set(false);
+            });
+        };
+
+        let submit = move |event: leptos::ev::SubmitEvent| {
+            event.prevent_default();
+            let Ok(amount) = quantity.get_untracked().parse::<f64>() else {
+                notice.set("Enter a valid quantity.".into());
+                return;
+            };
+            let mode = action.get_untracked();
+            let item_id = item.get_untracked();
+            let place = location.get_untracked();
+            if mode == "count" {
+                write("/rest/v1/rpc/submit_stock_count",json!({"p_item":item_id,"p_location":place,"p_counted":amount}));
+                return;
+            }
+            let Ok(crypto) = web_sys::window().ok_or(()).and_then(|window| window.crypto().map_err(|_| ())) else {
+                notice.set("Secure browser connection required.".into());
+                return;
+            };
+            let request_id = crypto.random_uuid();
+            if mode == "delivery" {
+                let Ok(cents) = cost.get_untracked().parse::<i64>() else {
+                    notice.set("Enter the total cost in centavos.".into());
+                    return;
+                };
+                let date = expiry.get_untracked();
+                write("/rest/v1/rpc/receive_stock_delivery",json!({"request_id":request_id,
+                    "item_id":item_id,"location_id":place,"quantity":amount,"supplier":supplier.get_untracked(),
+                    "invoice":invoice.get_untracked(),"expiry":(!date.is_empty()).then_some(date),"cost":cents}));
+            } else {
+                write("/rest/v1/rpc/record_stock_action",json!({"p_request":request_id,"p_item":item_id,
+                    "p_location":place,"p_kind":mode,"p_quantity":amount,
+                    "p_destination":(mode=="transfer").then(|| destination.get_untracked())}));
+            }
+        };
+
         view! {
             <main>
-                <header>"Auguri Cafe"</header>
-                <section aria-labelledby="title">
-                    <h1 id="title">"Inventory"</h1>
-                    <p>"The inventory workspace is being set up."</p>
+                <header>"Auguri Cafe Inventory"</header>
+                <section>
+                    <p role="status">{move || notice.get()}</p>
+                    <Show when=move || token.get().is_empty() fallback=move || view! {
+                        <button type="button" disabled=move || busy.get() on:click=move |_| {
+                            token.set(String::new());
+                            notice.set(String::new());
+                        }>"Sign out"</button>
+                        <h2>"Current stock"</h2>
+                        <table><thead><tr><th>"Item"</th><th>"Location"</th><th>"Quantity"</th></tr></thead>
+                        <tbody>{move || stock.get().into_iter().map(|row| view! {
+                            <tr><td>{name(&items.get(), field(&row,"item_id"))}</td>
+                                <td>{name(&locations.get(), field(&row,"location_id"))}</td>
+                                <td>{row["quantity"].to_string()}</td></tr>
+                        }).collect_view()}</tbody></table>
+                        <Show when=move || role.get() != "staff">
+                            <h2>"Add an item"</h2>
+                            <form on:submit=move |event: leptos::ev::SubmitEvent| {
+                                event.prevent_default();
+                                write("/rest/v1/items?select=id",json!({"name":new_item.get_untracked(),"base_unit":unit.get_untracked(),
+                                    "category_id":category.get_untracked(),"default_location_id":default_location.get_untracked()}));
+                            }>
+                                <label>"Name"<input required maxlength="120" on:input=move |e| new_item.set(event_target_value(&e))/></label>
+                                <label>"Base unit"<select on:change=move |e| unit.set(event_target_value(&e))>
+                                    <option>"pcs"</option><option>"g"</option><option>"kg"</option><option>"ml"</option><option>"l"</option>
+                                </select></label>
+                                <label>"Category"<select required on:change=move |e| category.set(event_target_value(&e))>
+                                    <option value="">"Choose category"</option>
+                                    {move || categories.get().into_iter().map(|row| view! {
+                                        <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
+                                    }).collect_view()}
+                                </select></label>
+                                <label>"Default location"<select required on:change=move |e| default_location.set(event_target_value(&e))>
+                                    <option value="">"Choose location"</option>
+                                    {move || locations.get().into_iter().map(|row| view! {
+                                        <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
+                                    }).collect_view()}
+                                </select></label>
+                                <button disabled=move || busy.get()>"Add item"</button>
+                            </form>
+                        </Show>
+                        <h2>"Record stock"</h2>
+                        <form on:submit=submit>
+                            <label>"Action"<select on:change=move |e| action.set(event_target_value(&e))>
+                                <option value="receive">"Receive"</option><option value="delivery">"Receive delivery"</option>
+                                <option value="use">"Use"</option><option value="waste">"Waste"</option>
+                                <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
+                            </select></label>
+                            <label>"Item"<select required on:change=move |e| item.set(event_target_value(&e))>
+                                <option value="">"Choose item"</option>
+                                {move || items.get().into_iter().map(|row| view! {
+                                    <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
+                                }).collect_view()}
+                            </select></label>
+                            <label>"Location"<select required on:change=move |e| location.set(event_target_value(&e))>
+                                <option value="">"Choose location"</option>
+                                {move || locations.get().into_iter().map(|row| view! {
+                                    <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
+                                }).collect_view()}
+                            </select></label>
+                            <Show when=move || action.get()=="transfer">
+                                <label>"Destination"<select required on:change=move |e| destination.set(event_target_value(&e))>
+                                    <option value="">"Choose destination"</option>
+                                    {move || locations.get().into_iter().map(|row| view! {
+                                        <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
+                                    }).collect_view()}
+                                </select></label>
+                            </Show>
+                            <label>"Quantity"<input type="number" min="0" step="0.001" required on:input=move |e| quantity.set(event_target_value(&e))/></label>
+                            <Show when=move || action.get()=="delivery">
+                                <label>"Supplier"<input required maxlength="120" on:input=move |e| supplier.set(event_target_value(&e))/></label>
+                                <label>"Invoice number"<input maxlength="120" on:input=move |e| invoice.set(event_target_value(&e))/></label>
+                                <label>"Expiry date"<input type="date" on:input=move |e| expiry.set(event_target_value(&e))/></label>
+                                <label>"Total cost (centavos)"<input type="number" min="0" step="1" required on:input=move |e| cost.set(event_target_value(&e))/></label>
+                            </Show>
+                            <button disabled=move || busy.get()>"Save stock action"</button>
+                        </form>
+                        <h2>"Delivery receipts and expiry dates"</h2>
+                        <ul>{move || deliveries.get().into_iter().map(|row| view! {
+                            <li>{format!("{} · {} · {}",name(&items.get(),field(&row["stock_movements"],"item_id")),
+                                field(&row,"supplier_name"),row["expires_on"].as_str().unwrap_or("No expiry date"))}</li>
+                        }).collect_view()}</ul>
+                        <h2>"Stock counts"</h2>
+                        <ul>{move || counts.get().into_iter().map(|row| {
+                            let id = StoredValue::new(field(&row,"id").to_owned());
+                            let pending=row["approved_at"].is_null();
+                            view! { <li>
+                                {format!("{} · {} · counted {} · {}",name(&items.get(),field(&row,"item_id")),
+                                    name(&locations.get(),field(&row,"location_id")),row["counted"],
+                                    if pending {"Pending"} else {"Approved"})}
+                                <Show when=move || pending && role.get()!="staff">
+                                    <button disabled=move || busy.get() on:click=move |_| write("/rest/v1/rpc/approve_stock_count",json!({"p_id":id.get_value()}))>"Approve"</button>
+                                </Show>
+                            </li> }
+                        }).collect_view()}</ul>
+                    }>
+                        <h1>"Sign in"</h1>
+                        <form on:submit=login>
+                            <label>"Email"<input type="email" autocomplete="username" required on:input=move |e| email.set(event_target_value(&e))/></label>
+                            <label>"Password"<input type="password" autocomplete="current-password" required prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e))/></label>
+                            <button disabled=move || busy.get()>"Sign in"</button>
+                        </form>
+                    </Show>
                 </section>
             </main>
         }
-    });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    leptos::mount::mount_to_body(web::App);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
