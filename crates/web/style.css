@@ -78,3 +78,8 @@ li button { margin: .35rem 0 0 .5rem; }
 .command-box .hint { margin: 0; font-size: .87rem; }
 .command-box p:empty { display: none; }
 .command-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.quick-actions { display: flex; flex-wrap: wrap; margin-block: .8rem; gap: .5rem; }
+.quick-actions button, .quick-actions a { display: inline-flex; flex: 1 0 auto; align-items: center; justify-content: center; min-height: 46px; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--card); color: var(--ink); font-weight: 700; text-decoration: none; }
+.quick-actions .chosen { border-color: var(--accent); background: var(--accent); color: #fff; }
+.command-details { border-block: 1px solid var(--border); margin-block: .8rem; }

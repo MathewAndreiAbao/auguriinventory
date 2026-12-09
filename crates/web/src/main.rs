@@ -40,7 +40,7 @@ mod web {
 
     async fn refresh(token: &str, inventory: RwSignal<Vec<Value>>, items: RwSignal<Vec<Value>>,
         locations: RwSignal<Vec<Value>>, counts: RwSignal<Vec<Value>>, deliveries: RwSignal<Vec<Value>>) -> Result<(), String> {
-        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit&archived_at=is.null&order=name", token, None).await?);
+        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit,default_location_id&archived_at=is.null&order=name", token, None).await?);
         let places = rows(request("/rest/v1/locations?select=id,name&order=name", token, None).await?);
         let stock = rows(request("/rest/v1/v_current_stock?select=*", token, None).await?);
         let submitted = rows(request("/rest/v1/stock_counts?select=*&order=submitted_at.desc&limit=40", token, None).await?);
@@ -73,7 +73,7 @@ mod web {
         let verb = words.next().unwrap_or_default();
         let rest = words.next().ok_or("Sabihin ang action, dami, item, at lokasyon.")?;
         let verb = match verb {
-            "receive" | "tanggap" | "tumanggap" | "tinanggap" | "natanggap" | "dagdag" | "magdagdag" | "idagdag" => "receive",
+            "receive" | "restock" | "nag-restock" | "nagrestock" | "tanggap" | "tumanggap" | "tinanggap" | "natanggap" | "dagdag" | "magdagdag" | "idagdag" => "receive",
             "use" | "gamit" | "gamitin" | "ginamit" | "gumamit" | "nagamit" | "bawas" | "ibawas" => "use",
             "waste" | "tapon" | "itapon" | "tinapon" | "naitapon" => "waste",
             "transfer" | "lipat" | "ilipat" | "inilipat" | "maglipat" | "nilipat" => "transfer",
@@ -82,7 +82,7 @@ mod web {
             _ => return Err("Gamitin ang tanggap, gamit, tapon, lipat, bilang, o delivery.".into()),
         };
         let rest = rest.strip_prefix("po ").unwrap_or(rest);
-        let rest = rest.strip_prefix("ng ").unwrap_or(rest);
+        let rest = rest.strip_prefix("ng ").or_else(|| rest.strip_prefix("ang ")).unwrap_or(rest);
         let rest = rest.strip_prefix("po ").unwrap_or(rest);
         let (spoken_amount, rest) = rest.split_once(' ').ok_or("Ilagay ang dami bago ang pangalan ng item.")?;
         let number_words: &[&[&str]] = &[
@@ -154,7 +154,9 @@ mod web {
         let item = RwSignal::new(String::new());
         let location = RwSignal::new(String::new());
         let destination = RwSignal::new(String::new());
-        let action = RwSignal::new("receive".to_owned());
+        let action = RwSignal::new("use".to_owned());
+        let catalog_open = RwSignal::new(false);
+        let more_actions = RwSignal::new(false);
         let quantity = RwSignal::new(String::new());
         let supplier = RwSignal::new(String::new());
         let invoice = RwSignal::new(String::new());
@@ -172,6 +174,7 @@ mod web {
             match draft_command(&command.get_untracked(), &items.get_untracked(), &locations.get_untracked()) {
                 Ok([verb, amount, item_id, location_id, destination_id, base_unit]) => {
                     let message = format!("Draft ready. Review the fields below. Quantity is in {base_unit}.");
+                    more_actions.set(!matches!(verb.as_str(), "use" | "receive"));
                     action.set(verb);
                     quantity.set(amount);
                     item.set(item_id);
@@ -223,8 +226,22 @@ mod web {
                 let access = token.get_untracked();
                 let result = request(path, &access, Some(payload)).await;
                 match result {
-                    Ok(_) => match refresh(&access, stock, items, locations, counts, deliveries).await {
-                        Ok(()) => notice.set("Saved.".into()),
+                    Ok(response) => match refresh(&access, stock, items, locations, counts, deliveries).await {
+                        Ok(()) => {
+                            quantity.set(String::new());
+                            if path.starts_with("/rest/v1/items?") {
+                                if let Some(created) = response.as_array().and_then(|rows| rows.first()) {
+                                    item.set(field(created, "id").to_owned());
+                                    location.set(default_location.get_untracked());
+                                    action.set("receive".into());
+                                    more_actions.set(false);
+                                    catalog_open.set(false);
+                                }
+                                notice.set("Idinagdag ang item. Puwede mo na itong i-restock.".into());
+                            } else {
+                                notice.set("Saved.".into());
+                            }
+                        },
                         Err(error) => notice.set(format!("Saved. Refresh failed: {error}")),
                     },
                     Err(error) => notice.set(error),
@@ -296,7 +313,7 @@ mod web {
                                 <td>{row["quantity"].to_string()}</td></tr>
                         }).collect_view()}</tbody></table></div></section>
                         <Show when=move || role.get() != "staff">
-                            <details class="panel catalog"><summary>"Add an item"</summary>
+                            <section class="panel catalog" id="new-item"><h2>"Bagong item"</h2><p class="hint">"Idagdag muna sa catalog, pagkatapos ay i-restock."</p><Show when=move || catalog_open.get()>
                             <form on:submit=move |event: leptos::ev::SubmitEvent| {
                                 event.prevent_default();
                                 write("/rest/v1/items?select=id",json!({"name":new_item.get_untracked(),"base_unit":unit.get_untracked(),
@@ -319,9 +336,19 @@ mod web {
                                     }).collect_view()}
                                 </select></label>
                                 <button disabled=move || busy.get()>"Add item"</button>
-                            </form></details>
+                            </form></Show></section>
                         </Show>
-                        <section class="panel action-panel" id="actions"><h2>"Record stock"</h2><p class="hint">"Choose an action, item, and location to get started."</p>
+                        <section class="panel action-panel" id="actions"><h2>"Stock actions"</h2>
+                        <div class="quick-actions" aria-label="Common stock actions">
+                            <button type="button" class:chosen=move || action.get()=="use" aria-pressed=move || (action.get()=="use").to_string()
+                                on:click=move |_| { action.set("use".into()); more_actions.set(false); catalog_open.set(false); }>"Nagamit"</button>
+                            <button type="button" class:chosen=move || action.get()=="receive" aria-pressed=move || (action.get()=="receive").to_string()
+                                on:click=move |_| { action.set("receive".into()); more_actions.set(false); catalog_open.set(false); }>"Restock"</button>
+                            <Show when=move || role.get()!="staff">
+                                <a href="#new-item" on:click=move |_| catalog_open.set(true)>"Bagong item"</a>
+                            </Show>
+                        </div>
+                        <details class="command-details"><summary>"Mag-type o magsalita"</summary>
                         <form class="command-box" on:submit=review_command>
                             <label for="stock-command">"Type or say a command"</label>
                             <p id="command-help" class="hint">"Examples: receive 5 Milk at Kitchen · transfer 2 Cups from Dry Storage to Cafe/Bar. Tagalog: Gumamit ng dalawang Milk sa kusina. Use the item’s base unit."</p>
@@ -338,13 +365,30 @@ mod web {
                             <p class="hint" id="voice-status" role="status"></p>
                             <p class="hint" role="status">{move || command_result.get()}</p>
                         </form>
-                        <form aria-label="Review and save stock action" on:submit=submit>
+                        </details><form aria-label="Review and save stock action" on:submit=submit>
+                            <button type="button" class="secondary" aria-expanded=move || more_actions.get().to_string()
+                                on:click=move |_| {
+                                    if more_actions.get_untracked() {
+                                        action.set("use".into());
+                                        more_actions.set(false);
+                                    } else {
+                                        action.set("waste".into());
+                                        more_actions.set(true);
+                                    }
+                                }>{move || if more_actions.get() {"Back to common actions"} else {"Ibang actions"}}</button>
+                            <Show when=move || more_actions.get()>
                             <label>"Action"<select prop:value=move || action.get() on:change=move |e| action.set(event_target_value(&e))>
-                                <option value="receive">"Receive"</option><option value="delivery">"Receive delivery"</option>
-                                <option value="use">"Use"</option><option value="waste">"Waste"</option>
+                                <option value="delivery">"Receive delivery"</option>
+                                <option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
-                            </select></label>
-                            <label>"Item"<select required prop:value=move || item.get() on:change=move |e| item.set(event_target_value(&e))>
+                            </select></label></Show>
+                            <label>"Item"<select required prop:value=move || item.get() on:change=move |e| {
+                                let selected = event_target_value(&e);
+                                let default = items.get_untracked().into_iter().find(|row| field(row,"id")==selected)
+                                    .map(|row| field(&row,"default_location_id").to_owned()).unwrap_or_default();
+                                item.set(selected);
+                                location.set(default);
+                            }>
                                 <option value="">"Choose item"</option>
                                 {move || items.get().into_iter().map(|row| view! {
                                     <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
@@ -371,7 +415,9 @@ mod web {
                                 <label>"Expiry date"<input type="date" prop:value=move || expiry.get() on:input=move |e| expiry.set(event_target_value(&e))/></label>
                                 <label>"Total cost (centavos)"<input type="number" min="0" step="1" required prop:value=move || cost.get() on:input=move |e| cost.set(event_target_value(&e))/></label>
                             </Show>
-                            <button disabled=move || busy.get()>"Save stock action"</button>
+                            <button disabled=move || busy.get()>{move || match action.get().as_str() {
+                                "use" => "I-save ang nagamit", "receive" => "I-save ang restock", _ => "Save stock action"
+                            }}</button>
                         </form>
                         </section></div><div class="history-grid"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>
                         <Show when=move || deliveries.get().is_empty()><p class="empty">"Delivery receipts will appear here."</p></Show>
