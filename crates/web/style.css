@@ -73,3 +73,8 @@ li button { margin: .35rem 0 0 .5rem; }
   .metrics a { padding: .65rem .5rem; }
   .metrics span { font-size: .77rem; }
 }
+
+.command-box { padding: .85rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--paper); }
+.command-box .hint { margin: 0; font-size: .87rem; }
+.command-box p:empty { display: none; }
+.command-controls { display: flex; flex-wrap: wrap; gap: .5rem; }

@@ -58,6 +58,56 @@ mod web {
             .map(|row| field(row, "name").to_owned()).unwrap_or_else(|| "Unknown".into())
     }
 
+    fn unique_match<'a>(entries: &'a [Value], label: &str) -> Option<&'a Value> {
+        let normalize = |value: &str| value.replace('/', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let label = normalize(label);
+        let mut found = entries.iter().filter(|row| normalize(field(row, "name")) == label);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+
+    fn draft_command(raw: &str, items: &[Value], locations: &[Value]) -> Result<[String; 6], String> {
+        let clean = raw.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (verb, rest) = clean.split_once(' ').ok_or("Enter an action, quantity, item, and location.")?;
+        let verb = match verb {
+            "receive" | "use" | "waste" | "transfer" | "count" | "delivery" => verb,
+            _ => return Err("Start with receive, use, waste, transfer, count, or delivery.".into()),
+        };
+        let (amount, rest) = rest.split_once(' ').ok_or("Enter a quantity followed by the item name.")?;
+        let number_words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
+        let amount = number_words.iter().position(|word| *word == amount)
+            .map_or_else(|| amount.to_owned(), |n| n.to_string());
+        let valid = amount.split_once('.').map_or_else(
+            || !amount.is_empty() && amount.bytes().all(|c| c.is_ascii_digit()),
+            |(whole, fraction)| !whole.is_empty() && !fraction.is_empty() && fraction.len() <= 3
+                && whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()),
+        );
+        if !valid || !amount.parse::<f64>().is_ok_and(|n| n < 1_000_000_000_000.0 && (n > 0.0 || verb == "count")) {
+            return Err("Enter a quantity with up to three decimal places. Only counts can be zero.".into());
+        }
+        let (label, route) = rest.rsplit_once(if verb == "transfer" { " from " } else { " at " })
+            .ok_or("Use “at Location” or, for transfers, “from Location to Destination”.")?;
+        let (place, destination) = if verb == "transfer" {
+            let (origin, target) = route.split_once(" to ").ok_or("Specify the transfer destination.")?;
+            (origin, Some(target))
+        } else {
+            (route, None)
+        };
+        let selected_item = unique_match(items, label)
+            .ok_or("The item name must match one catalog item. Check the name and leave out the unit.")?;
+        let selected_place = unique_match(locations, place)
+            .ok_or("The location name must match one inventory location.")?;
+        let selected_destination = destination.map(|target| unique_match(locations, target)
+            .ok_or("The destination must match one inventory location.")).transpose()?;
+        let place_id = field(selected_place, "id");
+        let dest_id = selected_destination.map_or("", |row| field(row, "id"));
+        if dest_id == place_id { return Err("Choose two different locations for a transfer.".into()); }
+        Ok([verb.to_owned(), amount, field(selected_item, "id").to_owned(), place_id.to_owned(),
+            dest_id.to_owned(), field(selected_item, "base_unit").to_owned()])
+    }
+
     #[component]
     pub fn App() -> impl IntoView {
         let token = RwSignal::new(String::new());
@@ -85,6 +135,27 @@ mod web {
         let unit = RwSignal::new("pcs".to_owned());
         let category = RwSignal::new(String::new());
         let categories = RwSignal::new(Vec::<Value>::new());
+        let command = RwSignal::new(String::new());
+        let command_result = RwSignal::new(String::new());
+        let review_command = move |event: leptos::ev::SubmitEvent| {
+            event.prevent_default();
+            match draft_command(&command.get_untracked(), &items.get_untracked(), &locations.get_untracked()) {
+                Ok([verb, amount, item_id, location_id, destination_id, base_unit]) => {
+                    let message = format!("Draft ready. Review the fields below. Quantity is in {base_unit}.");
+                    action.set(verb);
+                    quantity.set(amount);
+                    item.set(item_id);
+                    location.set(location_id);
+                    destination.set(destination_id);
+                    supplier.set(String::new());
+                    invoice.set(String::new());
+                    expiry.set(String::new());
+                    cost.set(String::new());
+                    command_result.set(message);
+                }
+                Err(error) => command_result.set(error),
+            }
+        };
         let stock_search = RwSignal::new(String::new());
 
         let login = move |event: leptos::ev::SubmitEvent| {
@@ -221,38 +292,53 @@ mod web {
                             </form></details>
                         </Show>
                         <section class="panel action-panel" id="actions"><h2>"Record stock"</h2><p class="hint">"Choose an action, item, and location to get started."</p>
-                        <form on:submit=submit>
+                        <form class="command-box" on:submit=review_command>
+                            <label for="stock-command">"Type or say a command"</label>
+                            <p id="command-help" class="hint">"Examples: receive 5 Milk at Kitchen · transfer 2 Cups from Dry Storage to Cafe/Bar. Use the item’s base unit."</p>
+                            <input id="stock-command" aria-describedby="command-help" maxlength="240" required
+                                placeholder="use 2 Milk at Kitchen" on:input=move |event| {
+                                    command.set(event_target_value(&event));
+                                    command_result.set(String::new());
+                                }/>
+                            <div class="command-controls">
+                                <button type="button" class="secondary" id="voice-command" aria-pressed="false">"Speak"</button>
+                                <button disabled=move || busy.get()>"Review command"</button>
+                            </div>
+                            <p class="hint" id="voice-status" role="status"></p>
+                            <p class="hint" role="status">{move || command_result.get()}</p>
+                        </form>
+                        <form aria-label="Review and save stock action" on:submit=submit>
                             <label>"Action"<select prop:value=move || action.get() on:change=move |e| action.set(event_target_value(&e))>
                                 <option value="receive">"Receive"</option><option value="delivery">"Receive delivery"</option>
                                 <option value="use">"Use"</option><option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
                             </select></label>
-                            <label>"Item"<select required on:change=move |e| item.set(event_target_value(&e))>
+                            <label>"Item"<select required prop:value=move || item.get() on:change=move |e| item.set(event_target_value(&e))>
                                 <option value="">"Choose item"</option>
                                 {move || items.get().into_iter().map(|row| view! {
                                     <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
                                 }).collect_view()}
                             </select></label>
-                            <label>"Location"<select required on:change=move |e| location.set(event_target_value(&e))>
+                            <label>"Location"<select required prop:value=move || location.get() on:change=move |e| location.set(event_target_value(&e))>
                                 <option value="">"Choose location"</option>
                                 {move || locations.get().into_iter().map(|row| view! {
                                     <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
                                 }).collect_view()}
                             </select></label>
                             <Show when=move || action.get()=="transfer">
-                                <label>"Destination"<select required on:change=move |e| destination.set(event_target_value(&e))>
+                                <label>"Destination"<select required prop:value=move || destination.get() on:change=move |e| destination.set(event_target_value(&e))>
                                     <option value="">"Choose destination"</option>
                                     {move || locations.get().into_iter().map(|row| view! {
                                         <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
                                     }).collect_view()}
                                 </select></label>
                             </Show>
-                            <label>"Quantity"<input type="number" min="0" step="0.001" required on:input=move |e| quantity.set(event_target_value(&e))/></label>
+                            <label>"Quantity"<input type="number" min="0" step="0.001" required prop:value=move || quantity.get() on:input=move |e| quantity.set(event_target_value(&e))/></label>
                             <Show when=move || action.get()=="delivery">
-                                <label>"Supplier"<input required maxlength="120" on:input=move |e| supplier.set(event_target_value(&e))/></label>
-                                <label>"Invoice number"<input maxlength="120" on:input=move |e| invoice.set(event_target_value(&e))/></label>
-                                <label>"Expiry date"<input type="date" on:input=move |e| expiry.set(event_target_value(&e))/></label>
-                                <label>"Total cost (centavos)"<input type="number" min="0" step="1" required on:input=move |e| cost.set(event_target_value(&e))/></label>
+                                <label>"Supplier"<input required maxlength="120" prop:value=move || supplier.get() on:input=move |e| supplier.set(event_target_value(&e))/></label>
+                                <label>"Invoice number"<input maxlength="120" prop:value=move || invoice.get() on:input=move |e| invoice.set(event_target_value(&e))/></label>
+                                <label>"Expiry date"<input type="date" prop:value=move || expiry.get() on:input=move |e| expiry.set(event_target_value(&e))/></label>
+                                <label>"Total cost (centavos)"<input type="number" min="0" step="1" required prop:value=move || cost.get() on:input=move |e| cost.set(event_target_value(&e))/></label>
                             </Show>
                             <button disabled=move || busy.get()>"Save stock action"</button>
                         </form>
