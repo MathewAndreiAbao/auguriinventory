@@ -15,7 +15,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   const session = new Speech();
-  session.lang = "en-PH";
+  session.lang = document.getElementById("voice-language")?.value || "fil-PH";
   session.interimResults = false;
   session.continuous = false;
   let heard = false;

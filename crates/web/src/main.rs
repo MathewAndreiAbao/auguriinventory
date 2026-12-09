@@ -69,38 +69,68 @@ mod web {
     fn draft_command(raw: &str, items: &[Value], locations: &[Value]) -> Result<[String; 6], String> {
         let clean = raw.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-        let (verb, rest) = clean.split_once(' ').ok_or("Enter an action, quantity, item, and location.")?;
+        let mut words = clean.splitn(2, ' ');
+        let verb = words.next().unwrap_or_default();
+        let rest = words.next().ok_or("Sabihin ang action, dami, item, at lokasyon.")?;
         let verb = match verb {
-            "receive" | "use" | "waste" | "transfer" | "count" | "delivery" => verb,
-            _ => return Err("Start with receive, use, waste, transfer, count, or delivery.".into()),
+            "receive" | "tanggap" | "tumanggap" | "tinanggap" | "natanggap" | "dagdag" | "magdagdag" | "idagdag" => "receive",
+            "use" | "gamit" | "gamitin" | "ginamit" | "gumamit" | "nagamit" | "bawas" | "ibawas" => "use",
+            "waste" | "tapon" | "itapon" | "tinapon" | "naitapon" => "waste",
+            "transfer" | "lipat" | "ilipat" | "inilipat" | "maglipat" | "nilipat" => "transfer",
+            "count" | "bilang" | "bilangin" | "binilang" | "nabilang" => "count",
+            "delivery" | "deliberi" => "delivery",
+            _ => return Err("Gamitin ang tanggap, gamit, tapon, lipat, bilang, o delivery.".into()),
         };
-        let (amount, rest) = rest.split_once(' ').ok_or("Enter a quantity followed by the item name.")?;
-        let number_words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
-        let amount = number_words.iter().position(|word| *word == amount)
-            .map_or_else(|| amount.to_owned(), |n| n.to_string());
+        let rest = rest.strip_prefix("po ").unwrap_or(rest);
+        let rest = rest.strip_prefix("ng ").unwrap_or(rest);
+        let rest = rest.strip_prefix("po ").unwrap_or(rest);
+        let (spoken_amount, rest) = rest.split_once(' ').ok_or("Ilagay ang dami bago ang pangalan ng item.")?;
+        let number_words: &[&[&str]] = &[
+            &["zero", "sero", "wala"], &["one", "isa", "isang"], &["two", "dalawa", "dalawang"],
+            &["three", "tatlo", "tatlong"], &["four", "apat"], &["five", "lima", "limang"],
+            &["six", "anim"], &["seven", "pito", "pitong"], &["eight", "walo", "walong"],
+            &["nine", "siyam"], &["ten", "sampu", "sampung"], &["eleven"], &["twelve"],
+            &["thirteen"], &["fourteen"], &["fifteen"], &["sixteen"], &["seventeen"], &["eighteen"], &["nineteen"],
+            &["twenty", "dalawampu", "dalawampung"],
+        ];
+        let amount = number_words.iter().position(|variants| variants.contains(&spoken_amount))
+            .map_or_else(|| spoken_amount.to_owned(), |n| n.to_string());
         let valid = amount.split_once('.').map_or_else(
             || !amount.is_empty() && amount.bytes().all(|c| c.is_ascii_digit()),
             |(whole, fraction)| !whole.is_empty() && !fraction.is_empty() && fraction.len() <= 3
                 && whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()),
         );
         if !valid || !amount.parse::<f64>().is_ok_and(|n| n < 1_000_000_000_000.0 && (n > 0.0 || verb == "count")) {
-            return Err("Enter a quantity with up to three decimal places. Only counts can be zero.".into());
+            return Err("Gumamit ng digit o simpleng bilang, gaya ng 5, lima, o 2.5. Sa count lang puwedeng zero.".into());
         }
-        let (label, route) = rest.rsplit_once(if verb == "transfer" { " from " } else { " at " })
-            .ok_or("Use “at Location” or, for transfers, “from Location to Destination”.")?;
+        let (label, route) = if verb == "transfer" {
+            rest.rsplit_once(" mula sa ").or_else(|| rest.rsplit_once(" from "))
+        } else {
+            rest.rsplit_once(" sa ").or_else(|| rest.rsplit_once(" at "))
+        }.ok_or("Sabihin ang lokasyon. Para sa lipat, gamitin ang “mula sa Lokasyon papuntang Destinasyon”.")?;
         let (place, destination) = if verb == "transfer" {
-            let (origin, target) = route.split_once(" to ").ok_or("Specify the transfer destination.")?;
+            let (origin, target) = route.split_once(" papunta sa ")
+                .or_else(|| route.split_once(" papuntang "))
+                .or_else(|| route.split_once(" to "))
+                .or_else(|| route.split_once(" sa "))
+                .ok_or("Sabihin kung saan ililipat ang stock.")?;
             (origin, Some(target))
         } else {
             (route, None)
         };
+        let label = label.strip_prefix("na ").or_else(|| label.strip_prefix("ng ")).unwrap_or(label);
         let selected_item = unique_match(items, label)
-            .ok_or("The item name must match one catalog item. Check the name and leave out the unit.")?;
-        let selected_place = unique_match(locations, place)
-            .ok_or("The location name must match one inventory location.")?;
+            .ok_or("Walang eksaktong item na tugma. Gamitin ang pangalan nito sa catalog at alisin ang unit.")?;
+        let location_label = |name: &str| match name.trim() {
+            "kusina" => "kitchen".to_owned(),
+            "kape bar" | "café bar" => "cafe bar".to_owned(),
+            other => other.to_owned(),
+        };
+        let selected_place = unique_match(locations, place).or_else(|| unique_match(locations, &location_label(place)))
+            .ok_or("Walang eksaktong lokasyon na tugma. Tingnan ang pangalan sa listahan.")?;
         let selected_destination = destination.map(|target| unique_match(locations, target)
-            .ok_or("The destination must match one inventory location.")).transpose()?;
+            .or_else(|| unique_match(locations, &location_label(target)))
+            .ok_or("Walang eksaktong destinasyon na tugma.")).transpose()?;
         let place_id = field(selected_place, "id");
         let dest_id = selected_destination.map_or("", |row| field(row, "id"));
         if dest_id == place_id { return Err("Choose two different locations for a transfer.".into()); }
@@ -294,13 +324,14 @@ mod web {
                         <section class="panel action-panel" id="actions"><h2>"Record stock"</h2><p class="hint">"Choose an action, item, and location to get started."</p>
                         <form class="command-box" on:submit=review_command>
                             <label for="stock-command">"Type or say a command"</label>
-                            <p id="command-help" class="hint">"Examples: receive 5 Milk at Kitchen · transfer 2 Cups from Dry Storage to Cafe/Bar. Use the item’s base unit."</p>
+                            <p id="command-help" class="hint">"Examples: receive 5 Milk at Kitchen · transfer 2 Cups from Dry Storage to Cafe/Bar. Tagalog: Gumamit ng dalawang Milk sa kusina. Use the item’s base unit."</p>
                             <input id="stock-command" aria-describedby="command-help" maxlength="240" required
                                 placeholder="use 2 Milk at Kitchen" on:input=move |event| {
                                     command.set(event_target_value(&event));
                                     command_result.set(String::new());
                                 }/>
                             <div class="command-controls">
+                                <label>"Voice language"<select id="voice-language"><option value="fil-PH">"Filipino / Taglish"</option><option value="en-PH">"English"</option></select></label>
                                 <button type="button" class="secondary" id="voice-command" aria-pressed="false">"Speak"</button>
                                 <button disabled=move || busy.get()>"Review command"</button>
                             </div>
