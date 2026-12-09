@@ -1,0 +1,4 @@
+[package]
+name = "auguri-shared"
+edition.workspace = true
+version.workspace = true

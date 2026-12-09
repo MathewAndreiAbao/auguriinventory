@@ -1,0 +1,10 @@
+html { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: #f7f3ee; color: #32241e; }
+header { padding: 1rem max(1rem, calc((100% - 64rem) / 2)); background: #412c23; color: #fff; font-weight: 700; }
+section { max-width: 60rem; margin: 2rem auto; padding: 1.5rem; border-radius: 1rem; background: #fff; }
+h1 { margin-top: 0; }
+@media (max-width: 65rem) { section { margin-inline: 1rem; } }
+@media (prefers-color-scheme: dark) {
+  body { background: #211a17; color: #f7f3ee; }
+  section { background: #302521; }
+}

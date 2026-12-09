@@ -1,0 +1,21 @@
+[workspace]
+members = ["crates/shared", "crates/web", "crates/api"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[package]
+name = "auguri-functions"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+auguri-api = { path = "crates/api" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+vercel_runtime = "2"
+
+[[bin]]
+name = "health"
+path = "api/v1/health.rs"

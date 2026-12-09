@@ -1,0 +1,7 @@
+[package]
+name = "auguri-web"
+edition.workspace = true
+version.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+leptos = { version = "0.8", features = ["csr"] }
