@@ -40,7 +40,7 @@ mod web {
 
     async fn refresh(token: &str, inventory: RwSignal<Vec<Value>>, items: RwSignal<Vec<Value>>,
         locations: RwSignal<Vec<Value>>, counts: RwSignal<Vec<Value>>, deliveries: RwSignal<Vec<Value>>, report: RwSignal<Vec<Value>>) -> Result<(), String> {
-        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit,default_location_id,drawer_number,reorder_level,cost_per_base_unit_centavos,selling_price_centavos&archived_at=is.null&order=name", token, None).await?);
+        let catalog = rows(request("/rest/v1/items?select=id,sku,name,base_unit,stock_unit_label,default_location_id,drawer_number,reorder_level,cost_per_base_unit_centavos,selling_price_centavos&archived_at=is.null&order=name", token, None).await?);
         let places = rows(request("/rest/v1/locations?select=id,name&order=name", token, None).await?);
         let stock = rows(request("/rest/v1/v_current_stock?select=*", token, None).await?);
         let submitted = rows(request("/rest/v1/stock_counts?select=*&order=submitted_at.desc&limit=40", token, None).await?);
@@ -63,7 +63,8 @@ mod web {
         view! {
             <div class="list-controls">
                 <label>"Search"<input type="search" placeholder=placeholder prop:value=move || query.get()
-                    on:input=move |event| query.set(event_target_value(&event))/></label>
+                    on:input=move |event| query.set(event_target_value(&event))
+                    on:keydown=move |event| { if event.key()=="Enter" { event.prevent_default(); } }/></label>
                 <label>"Sort by"<select prop:value=move || order.get() on:change=move |event| order.set(event_target_value(&event))>
                     <option value="asc">"Name A–Z"</option><option value="desc">"Name Z–A"</option>
                     <option value="original">"Original order"</option>
@@ -72,16 +73,55 @@ mod web {
         }
     }
 
+    fn search_key(value: &str) -> String {
+        let separated = value.to_lowercase().chars().map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        }).collect::<String>();
+        separated.split_whitespace().map(|word| match word {
+            "rubusta" => "robusta",
+            "nutela" => "nutella",
+            "healty" => "healthy",
+            "milke" => "milk",
+            "condense" => "condensed",
+            "evap" => "evaporated",
+            "lata" => "can",
+            "bote" => "bottle",
+            other => other,
+        }).collect::<Vec<_>>().join(" ")
+    }
+
+    fn stock_unit(row: &Value) -> &str {
+        row["stock_unit_label"].as_str().unwrap_or_else(|| field(row,"base_unit"))
+    }
+
+    fn item_unit(items: &[Value], id: &str) -> String {
+        items.iter().find(|row| field(row,"id")==id).map(stock_unit).unwrap_or("").to_owned()
+    }
+
+    fn item_terms(row: &Value) -> String {
+        format!("{} {} {}", field(row,"sku"), stock_unit(row), row["drawer_number"].as_str().unwrap_or(""))
+    }
+
     fn find_rows(
         rows: Vec<Value>, query: &str, order: &str,
         display: impl Fn(&Value) -> String, details: impl Fn(&Value) -> String,
     ) -> Vec<Value> {
-        let query = query.to_lowercase();
+        let query = search_key(query);
+        let compact_query = query.replace(' ',"");
         let terms = query.split_whitespace().collect::<Vec<_>>();
         let mut found = rows.into_iter().filter_map(|row| {
             let label = display(&row).to_lowercase();
-            let searchable = format!("{label} {}", details(&row).to_lowercase());
-            terms.iter().all(|term| searchable.contains(*term)).then_some((label, row))
+            let searchable = search_key(&format!("{label} {}", details(&row)));
+            let matches = terms.iter().all(|term| searchable.contains(*term))
+                || (!compact_query.is_empty() && searchable.replace(' ',"").contains(compact_query.as_str()));
+            matches.then_some((label, row))
         }).collect::<Vec<_>>();
         match order {
             "asc" => found.sort_by(|a,b| a.0.cmp(&b.0)),
@@ -165,6 +205,18 @@ mod web {
         let team_order = RwSignal::new("asc".to_owned());
         let picker_query = RwSignal::new(String::new());
         let picker_order = RwSignal::new("asc".to_owned());
+        let matching_items = Memo::new(move |_| find_rows(items.get(),&picker_query.get(),&picker_order.get(),
+            |row| field(row,"name").to_owned(),item_terms));
+        let matching_stock = Memo::new(move |_| {
+            let products = items.get();
+            let places = locations.get();
+            find_rows(stock.get(),&stock_query.get(),&stock_order.get(),|row| name(&products,field(row,"item_id")),
+                |row| {
+                    let id = field(row,"item_id");
+                    let terms = products.iter().find(|product| field(product,"id")==id).map(item_terms).unwrap_or_default();
+                    format!("{} {terms}",name(&places,field(row,"location_id")))
+                })
+        });
 
         let login = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
@@ -363,14 +415,16 @@ mod web {
                             <div><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></div>
                         </div>
                         <div class="dashboard-grid">
-                        <section class="panel" id="stock" hidden=move || active_tab.get()!="stock"><h2>"Current stock"</h2>{list_controls("Item or location",stock_query,stock_order)}
+                        <section class="panel" id="stock" hidden=move || active_tab.get()!="stock"><h2>"Current stock"</h2>{list_controls("Item, location, SKU, or unit",stock_query,stock_order)}
+                        <p class="hint" role="status">{move || format!("{} matching stock rows",matching_stock.get().len())}</p>
+                        <Show when=move || !stock_query.get().is_empty() && matching_stock.get().is_empty()><p class="empty">"No matching stock. Try a different term."</p></Show>
                         <Show when=move || stock.get().is_empty()><p class="empty">"No stock recorded yet. Receive stock to see it here."</p></Show>
                         <div class="table-wrap">
                         <table><thead><tr><th>"Item"</th><th>"Location"</th><th>"Quantity"</th></tr></thead>
-                        <tbody>{move || find_rows(stock.get(),&stock_query.get(),&stock_order.get(),|row| name(&items.get(),field(row,"item_id")),|row| name(&locations.get(),field(row,"location_id"))).into_iter().map(|row| view! {
+                        <tbody>{move || matching_stock.get().into_iter().map(|row| view! {
                             <tr><td>{name(&items.get(), field(&row,"item_id"))}</td>
                                 <td>{name(&locations.get(), field(&row,"location_id"))}</td>
-                                <td>{row["quantity"].to_string()}</td></tr>
+                                <td>{format!("{} {}",row["quantity"],item_unit(&items.get(),field(&row,"item_id")))}</td></tr>
                         }).collect_view()}</tbody></table></div></section>
                         <Show when=move || role.get() != "staff">
                             <section class="panel catalog" id="new-item" hidden=move || active_tab.get()!="catalog" || !catalog_open.get()><h2>"Bagong item"</h2><p class="hint">"Idagdag muna sa catalog, pagkatapos ay i-restock."</p><Show when=move || catalog_open.get()>
@@ -441,7 +495,8 @@ mod web {
                                 <option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
                             </select></label></Show>
-                            {list_controls("Find an item",picker_query,picker_order)}
+                            {list_controls("Find an item by name, SKU, or unit",picker_query,picker_order)}
+                            <p class="hint" role="status">{move || { let n = matching_items.get().len(); if n==0 {"No matching items. Try a different search.".into()} else {format!("{n} matching items")} }}</p>
                             <label>"Piliin ang item"<select required prop:value=move || item.get() on:change=move |e| {
                                 let selected = event_target_value(&e);
                                 let default = items.get_untracked().into_iter().find(|row| field(row,"id")==selected)
@@ -453,8 +508,7 @@ mod web {
                                 {move || {
                                     let all = items.get();
                                     let selected = item.get();
-                                    let mut results = find_rows(all.clone(),&picker_query.get(),&picker_order.get(),
-                                        |row| field(row,"name").to_owned(),|row| field(row,"base_unit").to_owned());
+                                    let mut results = matching_items.get();
                                     if !selected.is_empty() && !results.iter().any(|row| field(row,"id")==selected) {
                                         if let Some(current) = all.into_iter().find(|row| field(row,"id")==selected) {
                                             results.insert(0,current);
@@ -462,7 +516,7 @@ mod web {
                                     }
                                     results
                                 }.into_iter().map(|row| view! {
-                                    <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
+                                    <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),stock_unit(&row))}</option>
                                 }).collect_view()}
                             </select></label>
                             <label>"Lokasyon"<select required prop:value=move || location.get() on:change=move |e| location.set(event_target_value(&e))>
@@ -479,7 +533,7 @@ mod web {
                                     }).collect_view()}
                                 </select></label>
                             </Show>
-                            <label>"Dami"<input type="number" inputmode="decimal" min=move || if action.get()=="count" {"0"} else {"0.001"} step="0.001" required placeholder="0" prop:value=move || quantity.get() on:input=move |e| quantity.set(event_target_value(&e))/></label>
+                            <label><span>{move || { let unit = item_unit(&items.get(),&item.get()); if unit.is_empty() {"Dami".into()} else {format!("Dami ({unit})")} }}</span><input type="number" inputmode="decimal" min=move || if action.get()=="count" {"0"} else {"0.001"} step="0.001" required placeholder="0" prop:value=move || quantity.get() on:input=move |e| quantity.set(event_target_value(&e))/></label>
                             <Show when=move || action.get()=="delivery">
                                 <label>"Supplier"<input required maxlength="120" prop:value=move || supplier.get() on:input=move |e| supplier.set(event_target_value(&e))/></label>
                                 <label>"Invoice number"<input maxlength="120" prop:value=move || invoice.get() on:input=move |e| invoice.set(event_target_value(&e))/></label>
@@ -515,8 +569,8 @@ mod web {
                             <div class="section-heading"><h2>"Product Master"</h2><Show when=move || role.get()!="staff" && !catalog_open.get()><button type="button" on:click=move |_| catalog_open.set(true)>"Bagong item"</button></Show></div>{list_controls("Product, drawer, or unit",catalog_query,catalog_order)}<p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
                             <div class="table-wrap"><table class="workbook-table">
                             <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Cost per unit"</th><th>"Price per unit"</th><th>"Drawer"</th><th>"Reorder level"</th></tr></thead>
-                            <tbody>{move || find_rows(items.get(),&catalog_query.get(),&catalog_order.get(),|row| field(row,"name").to_owned(),|row| format!("{} {}",field(row,"drawer_number"),field(row,"base_unit"))).into_iter().map(|row| view! {
-                                <tr><td>{field(&row,"name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
+                            <tbody>{move || find_rows(items.get(),&catalog_query.get(),&catalog_order.get(),|row| field(row,"name").to_owned(),item_terms).into_iter().map(|row| view! {
+                                <tr><td>{field(&row,"name").to_owned()}</td><td>{stock_unit(&row).to_owned()}</td>
                                     <td>{pesos(&row["cost_per_base_unit_centavos"])}</td><td>{pesos(&row["selling_price_centavos"])}</td>
                                     <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td>
                                     <td>{row["reorder_level"].to_string()}</td></tr>
@@ -551,7 +605,7 @@ mod web {
                             <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Opening"</th><th>"In"</th><th>"Out"</th><th>"Count adjustment"</th>
                                 <th>"Closing"</th><th>"Stock value"</th><th>"Stock cost"</th><th>"Reorder level"</th><th>"Reorder required"</th><th>"Drawer"</th></tr></thead>
                             <tbody>{move || find_rows(report.get(),&report_query.get(),&report_order.get(),|row| field(row,"product_name").to_owned(),|row| format!("{} {}",field(row,"drawer_number"),field(row,"base_unit"))).into_iter().map(|row| view! {
-                                <tr><td>{field(&row,"product_name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
+                                <tr><td>{field(&row,"product_name").to_owned()}</td><td>{item_unit(&items.get(),field(&row,"item_id"))}</td>
                                     <td>{row["opening"].to_string()}</td><td>{row["stock_in"].to_string()}</td><td>{row["stock_out"].to_string()}</td>
                                     <td>{row["adjustments"].to_string()}</td><td>{row["closing"].to_string()}</td>
                                     <td>{pesos(&row["value_centavos"])}</td><td>{pesos(&row["cost_centavos"])}</td>
