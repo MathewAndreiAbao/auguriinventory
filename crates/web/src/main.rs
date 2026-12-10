@@ -226,8 +226,14 @@ mod web {
             notice.set("Signing in…".into());
             spawn_local(async move {
                 let result = async {
+                    let login_email = email.get_untracked().trim().to_ascii_lowercase();
+                    let auth_email = match login_email.as_str() {
+                        "staff@gmail.com" => "abaomathew91625+auguri-staff@gmail.com",
+                        "manager@gmail.com" => "abaomathew91625+auguri-manager@gmail.com",
+                        other => other,
+                    };
                     let data = request("/auth/v1/token?grant_type=password", "", Some(json!({
-                        "email": email.get_untracked(), "password": password.get_untracked()
+                        "email": auth_email, "password": password.get_untracked()
                     }))).await?;
                     let access = field(&data, "access_token").to_owned();
                     let user = field(&data["user"], "id");
