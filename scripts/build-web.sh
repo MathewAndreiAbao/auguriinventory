@@ -7,19 +7,22 @@ if ! command -v rustup >/dev/null; then
 fi
 
 rustup target add wasm32-unknown-unknown
-if ! command -v trunk >/dev/null; then
-  trunk_version=0.21.14
-  if [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]]; then
-    trunk_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$trunk_dir"' EXIT
-    asset="trunk-x86_64-unknown-linux-gnu.tar.gz"
+trunk_version=0.21.14
+if ! trunk --version >/dev/null 2>&1; then
+  trunk_dir="$(mktemp -d)"
+  trap 'rm -r -- "$trunk_dir"' EXIT
+  asset="trunk-x86_64-unknown-linux-musl.tar.gz"
+  if [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] &&
     curl --proto '=https' --tlsv1.2 -fsSL --retry 2 \
       "https://github.com/trunk-rs/trunk/releases/download/v${trunk_version}/$asset" \
-      -o "$trunk_dir/$asset"
-    tar -xzf "$trunk_dir/$asset" -C "$trunk_dir" trunk
+      -o "$trunk_dir/$asset" &&
+    tar -xzf "$trunk_dir/$asset" -C "$trunk_dir" trunk &&
+    "$trunk_dir/trunk" --version; then
     export PATH="$trunk_dir:$PATH"
   else
-    cargo install trunk --version "$trunk_version" --locked
+    echo "Installing Trunk from source for this build environment"
+    cargo install --root "$trunk_dir" trunk --version "$trunk_version" --locked
+    export PATH="$trunk_dir/bin:$PATH"
   fi
 fi
 cd crates/web
