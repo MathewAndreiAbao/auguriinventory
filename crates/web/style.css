@@ -92,3 +92,36 @@ li button { margin: .35rem 0 0 .5rem; }
 .report-metrics { margin-top: 1rem; }
 .report-metrics > div { display: grid; gap: .35rem; padding: .75rem; border: 1px solid var(--border); border-radius: .75rem; }
 .report-metrics strong { font-size: clamp(1rem, 3vw, 1.6rem); overflow-wrap: anywhere; }
+
+/* Keep frequent staff actions large and easy to scan. */
+:root { font-size: 17px; }
+.workspace { width: min(100% - 1.5rem, 78rem); }
+.workspace-nav a, input, select, button { min-height: 52px; }
+.workspace-nav a { padding-inline: 1rem; }
+.action-panel { padding: clamp(1rem, 3vw, 1.75rem); }
+.action-heading h2 { font-size: clamp(1.5rem, 4vw, 2rem); line-height: 1.15; }
+.quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.quick-actions button, .quick-actions a {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  justify-content: stretch;
+  gap: .2rem;
+  min-height: 84px;
+  padding: .75rem .8rem;
+  text-align: left;
+}
+.quick-actions strong { font-size: 1.12rem; }
+.quick-actions span { font-size: .85rem; font-weight: 500; }
+.quick-actions a { grid-column: 1 / -1; min-height: 64px; }
+.quick-actions button:not(.chosen):hover, .quick-actions a:hover { border-color: var(--accent); background: var(--paper); }
+.stock-entry { gap: 1rem; }
+.stock-entry > label { font-size: 1rem; }
+.stock-entry input, .stock-entry select { min-height: 58px; }
+.stock-entry .save-stock { min-height: 60px; font-size: 1.05rem; }
+.command-details summary { min-height: 52px; display: list-item; padding-block: .65rem; }
+@media (max-width: 760px) {
+  .dashboard-grid .action-panel { grid-row: 1; }
+  .workspace { margin-top: 1rem; }
+  .workspace-nav { gap: .45rem; }
+}

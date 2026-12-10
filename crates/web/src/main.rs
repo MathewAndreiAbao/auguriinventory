@@ -419,14 +419,14 @@ mod web {
                                 <button disabled=move || busy.get()>"Add item"</button>
                             </form></Show></section>
                         </Show>
-                        <section class="panel action-panel" id="actions"><h2>"Stock actions"</h2>
+                        <section class="panel action-panel" id="actions"><div class="action-heading"><h2>"Ano ang gagawin mo?"</h2><p class="hint">"Pumili ng action, item, at dami."</p></div>
                         <div class="quick-actions" aria-label="Common stock actions">
                             <button type="button" class:chosen=move || action.get()=="use" aria-pressed=move || (action.get()=="use").to_string()
-                                on:click=move |_| { action.set("use".into()); more_actions.set(false); catalog_open.set(false); }>"Nagamit"</button>
+                                on:click=move |_| { action.set("use".into()); more_actions.set(false); catalog_open.set(false); }><strong>"Nagamit"</strong><span>"Bawas sa stock"</span></button>
                             <button type="button" class:chosen=move || action.get()=="receive" aria-pressed=move || (action.get()=="receive").to_string()
-                                on:click=move |_| { action.set("receive".into()); more_actions.set(false); catalog_open.set(false); }>"Restock"</button>
+                                on:click=move |_| { action.set("receive".into()); more_actions.set(false); catalog_open.set(false); }><strong>"Restock"</strong><span>"Dagdag sa stock"</span></button>
                             <Show when=move || role.get()!="staff">
-                                <a href="#new-item" on:click=move |_| catalog_open.set(true)>"Bagong item"</a>
+                                <a href="#new-item" on:click=move |_| catalog_open.set(true)><strong>"Bagong item"</strong><span>"Idagdag sa catalog"</span></a>
                             </Show>
                         </div>
                         <details class="command-details"><summary>"Mag-type o magsalita"</summary>
@@ -446,7 +446,7 @@ mod web {
                             <p class="hint" id="voice-status" role="status"></p>
                             <p class="hint" role="status">{move || command_result.get()}</p>
                         </form>
-                        </details><form aria-label="Review and save stock action" on:submit=submit>
+                        </details><form class="stock-entry" aria-label="Review and save stock action" on:submit=submit>
                             <button type="button" class="secondary" aria-expanded=move || more_actions.get().to_string()
                                 on:click=move |_| {
                                     if more_actions.get_untracked() {
@@ -463,7 +463,7 @@ mod web {
                                 <option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
                             </select></label></Show>
-                            <label>"Item"<select required prop:value=move || item.get() on:change=move |e| {
+                            <label>"Piliin ang item"<select required prop:value=move || item.get() on:change=move |e| {
                                 let selected = event_target_value(&e);
                                 let default = items.get_untracked().into_iter().find(|row| field(row,"id")==selected)
                                     .map(|row| field(&row,"default_location_id").to_owned()).unwrap_or_default();
@@ -475,7 +475,7 @@ mod web {
                                     <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
                                 }).collect_view()}
                             </select></label>
-                            <label>"Location"<select required prop:value=move || location.get() on:change=move |e| location.set(event_target_value(&e))>
+                            <label>"Lokasyon"<select required prop:value=move || location.get() on:change=move |e| location.set(event_target_value(&e))>
                                 <option value="">"Choose location"</option>
                                 {move || locations.get().into_iter().map(|row| view! {
                                     <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
@@ -489,14 +489,14 @@ mod web {
                                     }).collect_view()}
                                 </select></label>
                             </Show>
-                            <label>"Quantity"<input type="number" min="0" step="0.001" required prop:value=move || quantity.get() on:input=move |e| quantity.set(event_target_value(&e))/></label>
+                            <label>"Dami"<input type="number" inputmode="decimal" min=move || if action.get()=="count" {"0"} else {"0.001"} step="0.001" required placeholder="0" prop:value=move || quantity.get() on:input=move |e| quantity.set(event_target_value(&e))/></label>
                             <Show when=move || action.get()=="delivery">
                                 <label>"Supplier"<input required maxlength="120" prop:value=move || supplier.get() on:input=move |e| supplier.set(event_target_value(&e))/></label>
                                 <label>"Invoice number"<input maxlength="120" prop:value=move || invoice.get() on:input=move |e| invoice.set(event_target_value(&e))/></label>
                                 <label>"Expiry date"<input type="date" prop:value=move || expiry.get() on:input=move |e| expiry.set(event_target_value(&e))/></label>
                                 <label>"Total cost (centavos)"<input type="number" min="0" step="1" required prop:value=move || cost.get() on:input=move |e| cost.set(event_target_value(&e))/></label>
                             </Show>
-                            <button disabled=move || busy.get()>{move || match action.get().as_str() {
+                            <button class="save-stock" disabled=move || busy.get()>{move || match action.get().as_str() {
                                 "use" => "I-save ang nagamit", "receive" => "I-save ang restock", _ => "Save stock action"
                             }}</button>
                         </form>
