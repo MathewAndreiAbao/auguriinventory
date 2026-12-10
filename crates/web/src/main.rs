@@ -184,6 +184,7 @@ mod web {
         let action = RwSignal::new("use".to_owned());
         let catalog_open = RwSignal::new(false);
         let active_tab = RwSignal::new("actions");
+        let team = RwSignal::new(Vec::<Value>::new());
         let more_actions = RwSignal::new(false);
         let quantity = RwSignal::new(String::new());
         let supplier = RwSignal::new(String::new());
@@ -242,7 +243,12 @@ mod web {
                         .ok_or_else(|| "Ask your manager to activate your inventory profile.".to_owned())?;
                     refresh(&access, stock, items, locations, counts, deliveries, report).await?;
                     categories.set(rows(request("/rest/v1/categories?select=id,name&order=name",&access,None).await?));
-                    role.set(field(profile, "role").to_owned());
+                    let account_role = field(profile, "role");
+                    if account_role == "owner" {
+                        team.set(rows(request("/rest/v1/profiles?select=id,full_name,role,active&order=role.desc,full_name", &access, None).await?));
+                    }
+                    active_tab.set(if account_role == "owner" { "report" } else if account_role == "manager" { "counts" } else { "actions" });
+                    role.set(account_role.to_owned());
                     token.set(access);
                     Ok::<_, String>(())
                 }.await;
@@ -310,6 +316,26 @@ mod web {
             });
         };
 
+        let update_access = move |id: String, enabled: bool| {
+            if busy.get_untracked() { return; }
+            let message = if enabled { "Enable this account?" } else { "Pause this account’s inventory access?" };
+            if !web_sys::window().and_then(|window| window.confirm_with_message(message).ok()).unwrap_or(false) {
+                return;
+            }
+            busy.set(true);
+            spawn_local(async move {
+                let access = token.get_untracked();
+                let result = async {
+                    request("/rest/v1/rpc/set_team_access", &access, Some(json!({"p_profile":id,"p_active":enabled}))).await?;
+                    let updated = request("/rest/v1/profiles?select=id,full_name,role,active&order=role.desc,full_name",&access,None).await?;
+                    team.set(rows(updated));
+                    Ok::<_,String>(())
+                }.await;
+                notice.set(result.err().unwrap_or_else(|| "Account access updated.".into()));
+                busy.set(false);
+            });
+        };
+
         let load_movements = move |_: leptos::ev::MouseEvent| {
             if busy.get_untracked() { return; }
             busy.set(true);
@@ -363,20 +389,26 @@ mod web {
                 <section class="workspace">
                     <p class="notice" role="status">{move || notice.get()}</p>
                     <Show when=move || token.get().is_empty() fallback=move || view! {
-                        <div class="workspace-heading"><div><h1>"Inventory workspace"</h1></div>
+                        <div class="workspace-heading"><div><h1>"Inventory workspace"</h1><p>{move || match role.get().as_str() {"owner" => "Owner", "manager" => "Manager", _ => "Staff"}}</p></div>
                         <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| {
                             token.set(String::new());
                             notice.set(String::new());
                         }>"Sign out"</button></div>
                         <nav class="workspace-nav" aria-label="Inventory sections">
-                            {[
-                                ("actions", "Stock Actions"), ("stock", "Inventory"),
-                                ("catalog", "Product Master"), ("history", "History"), ("report", "Reports"),
-                            ].into_iter().map(|(id, label)| view! {
+                            {move || {
+                                let account_role = role.get();
+                                let mut tabs = vec![("actions","Stock Actions"),("stock","Inventory")];
+                                if account_role == "staff" {
+                                    tabs.push(("counts","My Counts"));
+                                } else {
+                                    tabs.extend([("catalog","Product Master"),("counts","Count Review"),("history","History"),("report","Reports")]);
+                                    if account_role == "owner" { tabs.push(("team","Team Access")); }
+                                }
+                                tabs.into_iter().map(|(id, label)| view! {
                                 <button type="button" class:active=move || active_tab.get()==id
                                     aria-current=move || if active_tab.get()==id {"page"} else {"false"}
                                     on:click=move |_| active_tab.set(id)>{label}</button>
-                            }).collect_view()}
+                            }).collect_view()}}
                         </nav>
                         <div class="metrics tab-metrics" hidden=move || active_tab.get()!="stock">
                             <div><span>"Products"</span><strong>{move || items.get().len()}</strong></div>
@@ -527,7 +559,7 @@ mod web {
                             <li>{format!("{} · {} · {}",name(&items.get(),field(&row["stock_movements"],"item_id")),
                                 field(&row,"supplier_name"),row["expires_on"].as_str().unwrap_or("No expiry date"))}</li>
                         }).collect_view()}</ul>
-                        </section><section class="panel" id="counts"><h2>"Stock counts"</h2>
+                        </section></div><section class="panel workbook-panel" id="counts" hidden=move || active_tab.get()!="counts"><h2>{move || if role.get()=="staff" {"My stock counts"} else {"Review stock counts"}}</h2>
                         <Show when=move || counts.get().is_empty()><p class="empty">"Submitted counts will appear here."</p></Show>
                         <ul>{move || counts.get().into_iter().map(|row| {
                             let id = StoredValue::new(field(&row,"id").to_owned());
@@ -541,7 +573,7 @@ mod web {
                                 </Show>
                             </li> }
                         }).collect_view()}</ul>
-                        </section></div>
+                        </section>
                         <section class="panel workbook-panel" id="product-master" hidden=move || active_tab.get()!="catalog">
                             <div class="section-heading"><h2>"Product Master"</h2><Show when=move || role.get()!="staff" && !catalog_open.get()><button type="button" on:click=move |_| catalog_open.set(true)>"Bagong item"</button></Show></div><p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
                             <div class="table-wrap"><table class="workbook-table">
@@ -590,6 +622,28 @@ mod web {
                                     <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td></tr>
                             }).collect_view()}</tbody></table></div>
                         </section>
+                        <Show when=move || role.get()=="owner" && active_tab.get()=="team">
+                            <section class="panel workbook-panel" id="team">
+                                <h2>"Team Access"</h2><p class="hint">"Enable or pause manager and staff accounts."</p>
+                                <div class="table-wrap"><table><thead><tr><th>"Name"</th><th>"Role"</th><th>"Access"</th><th>"Action"</th></tr></thead>
+                                <tbody>{move || team.get().into_iter().map(|member| {
+                                    let id = StoredValue::new(field(&member,"id").to_owned());
+                                    let enabled = member["active"]==true;
+                                    let manageable = field(&member,"role")!="owner";
+                                    view! {
+                                        <tr><td>{field(&member,"full_name").to_owned()}</td><td>{field(&member,"role").to_owned()}</td>
+                                            <td>{if enabled {"Active"} else {"Paused"}}</td>
+                                            <td><Show when=move || manageable>
+                                                <button type="button" class="secondary" disabled=move || busy.get()
+                                                    on:click=move |_| update_access(id.get_value(), !enabled)>
+                                                    {if enabled {"Pause access"} else {"Enable access"}}
+                                                </button>
+                                            </Show></td>
+                                        </tr>
+                                    }
+                                }).collect_view()}</tbody></table></div>
+                            </section>
+                        </Show>
                     }>
                         <div class="login-layout"><div class="login-intro"><h1>"Keep your cafe in stock."</h1><p>"Check what’s on hand, receive deliveries, and record stock changes in one place."</p></div><div class="login-card"><h2>"Sign in"</h2><p class="hint">"Use your Auguri Inventory account."</p>
                         <form on:submit=login>
