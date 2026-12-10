@@ -185,6 +185,7 @@ mod web {
         let catalog_open = RwSignal::new(false);
         let active_tab = RwSignal::new("actions");
         let team = RwSignal::new(Vec::<Value>::new());
+        let current_profile = RwSignal::new(String::new());
         let more_actions = RwSignal::new(false);
         let quantity = RwSignal::new(String::new());
         let supplier = RwSignal::new(String::new());
@@ -244,10 +245,11 @@ mod web {
                     refresh(&access, stock, items, locations, counts, deliveries, report).await?;
                     categories.set(rows(request("/rest/v1/categories?select=id,name&order=name",&access,None).await?));
                     let account_role = field(profile, "role");
-                    if account_role == "owner" {
+                    current_profile.set(user.to_owned());
+                    if account_role != "staff" {
                         team.set(rows(request("/rest/v1/profiles?select=id,full_name,role,active&order=role.desc,full_name", &access, None).await?));
                     }
-                    active_tab.set(if account_role == "owner" { "report" } else if account_role == "manager" { "counts" } else { "actions" });
+                    active_tab.set(if account_role == "staff" { "actions" } else { "counts" });
                     role.set(account_role.to_owned());
                     token.set(access);
                     Ok::<_, String>(())
@@ -402,7 +404,7 @@ mod web {
                                     tabs.push(("counts","My Counts"));
                                 } else {
                                     tabs.extend([("catalog","Product Master"),("counts","Count Review"),("history","History"),("report","Reports")]);
-                                    if account_role == "owner" { tabs.push(("team","Team Access")); }
+                                    tabs.push(("team","Team Access"));
                                 }
                                 tabs.into_iter().map(|(id, label)| view! {
                                 <button type="button" class:active=move || active_tab.get()==id
@@ -622,14 +624,14 @@ mod web {
                                     <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td></tr>
                             }).collect_view()}</tbody></table></div>
                         </section>
-                        <Show when=move || role.get()=="owner" && active_tab.get()=="team">
+                        <Show when=move || role.get()!="staff" && active_tab.get()=="team">
                             <section class="panel workbook-panel" id="team">
                                 <h2>"Team Access"</h2><p class="hint">"Enable or pause manager and staff accounts."</p>
                                 <div class="table-wrap"><table><thead><tr><th>"Name"</th><th>"Role"</th><th>"Access"</th><th>"Action"</th></tr></thead>
                                 <tbody>{move || team.get().into_iter().map(|member| {
                                     let id = StoredValue::new(field(&member,"id").to_owned());
                                     let enabled = member["active"]==true;
-                                    let manageable = field(&member,"role")!="owner";
+                                    let manageable = field(&member,"role")!="owner" && field(&member,"id")!=current_profile.get();
                                     view! {
                                         <tr><td>{field(&member,"full_name").to_owned()}</td><td>{field(&member,"role").to_owned()}</td>
                                             <td>{if enabled {"Active"} else {"Paused"}}</td>
