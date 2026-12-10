@@ -59,84 +59,36 @@ mod web {
             .map(|row| field(row, "name").to_owned()).unwrap_or_else(|| "Unknown".into())
     }
 
-    fn unique_match<'a>(entries: &'a [Value], label: &str) -> Option<&'a Value> {
-        let normalize = |value: &str| value.replace('/', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        let label = normalize(label);
-        let mut found = entries.iter().filter(|row| normalize(field(row, "name")) == label);
-        let first = found.next()?;
-        found.next().is_none().then_some(first)
+    fn list_controls(placeholder: &'static str, query: RwSignal<String>, order: RwSignal<String>) -> impl IntoView {
+        view! {
+            <div class="list-controls">
+                <label>"Search"<input type="search" placeholder=placeholder prop:value=move || query.get()
+                    on:input=move |event| query.set(event_target_value(&event))/></label>
+                <label>"Sort by"<select prop:value=move || order.get() on:change=move |event| order.set(event_target_value(&event))>
+                    <option value="asc">"Name A–Z"</option><option value="desc">"Name Z–A"</option>
+                    <option value="original">"Original order"</option>
+                </select></label>
+            </div>
+        }
     }
 
-    fn draft_command(raw: &str, items: &[Value], locations: &[Value]) -> Result<[String; 6], String> {
-        let clean = raw.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
-        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut words = clean.splitn(2, ' ');
-        let verb = words.next().unwrap_or_default();
-        let rest = words.next().ok_or("Sabihin ang action, dami, item, at lokasyon.")?;
-        let verb = match verb {
-            "receive" | "restock" | "nag-restock" | "nagrestock" | "tanggap" | "tumanggap" | "tinanggap" | "natanggap" | "dagdag" | "magdagdag" | "idagdag" => "receive",
-            "use" | "gamit" | "gamitin" | "ginamit" | "gumamit" | "nagamit" | "bawas" | "ibawas" => "use",
-            "waste" | "tapon" | "itapon" | "tinapon" | "naitapon" => "waste",
-            "transfer" | "lipat" | "ilipat" | "inilipat" | "maglipat" | "nilipat" => "transfer",
-            "count" | "bilang" | "bilangin" | "binilang" | "nabilang" => "count",
-            "delivery" | "deliberi" => "delivery",
-            _ => return Err("Gamitin ang tanggap, gamit, tapon, lipat, bilang, o delivery.".into()),
-        };
-        let rest = rest.strip_prefix("po ").unwrap_or(rest);
-        let rest = rest.strip_prefix("ng ").or_else(|| rest.strip_prefix("ang ")).unwrap_or(rest);
-        let rest = rest.strip_prefix("po ").unwrap_or(rest);
-        let (spoken_amount, rest) = rest.split_once(' ').ok_or("Ilagay ang dami bago ang pangalan ng item.")?;
-        let number_words: &[&[&str]] = &[
-            &["zero", "sero", "wala"], &["one", "isa", "isang"], &["two", "dalawa", "dalawang"],
-            &["three", "tatlo", "tatlong"], &["four", "apat"], &["five", "lima", "limang"],
-            &["six", "anim"], &["seven", "pito", "pitong"], &["eight", "walo", "walong"],
-            &["nine", "siyam"], &["ten", "sampu", "sampung"], &["eleven"], &["twelve"],
-            &["thirteen"], &["fourteen"], &["fifteen"], &["sixteen"], &["seventeen"], &["eighteen"], &["nineteen"],
-            &["twenty", "dalawampu", "dalawampung"],
-        ];
-        let amount = number_words.iter().position(|variants| variants.contains(&spoken_amount))
-            .map_or_else(|| spoken_amount.to_owned(), |n| n.to_string());
-        let valid = amount.split_once('.').map_or_else(
-            || !amount.is_empty() && amount.bytes().all(|c| c.is_ascii_digit()),
-            |(whole, fraction)| !whole.is_empty() && !fraction.is_empty() && fraction.len() <= 3
-                && whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()),
-        );
-        if !valid || !amount.parse::<f64>().is_ok_and(|n| n < 1_000_000_000_000.0 && (n > 0.0 || verb == "count")) {
-            return Err("Gumamit ng digit o simpleng bilang, gaya ng 5, lima, o 2.5. Sa count lang puwedeng zero.".into());
+    fn find_rows(
+        rows: Vec<Value>, query: &str, order: &str,
+        display: impl Fn(&Value) -> String, details: impl Fn(&Value) -> String,
+    ) -> Vec<Value> {
+        let query = query.to_lowercase();
+        let terms = query.split_whitespace().collect::<Vec<_>>();
+        let mut found = rows.into_iter().filter_map(|row| {
+            let label = display(&row).to_lowercase();
+            let searchable = format!("{label} {}", details(&row).to_lowercase());
+            terms.iter().all(|term| searchable.contains(*term)).then_some((label, row))
+        }).collect::<Vec<_>>();
+        match order {
+            "asc" => found.sort_by(|a,b| a.0.cmp(&b.0)),
+            "desc" => found.sort_by(|a,b| b.0.cmp(&a.0)),
+            _ => {}
         }
-        let (label, route) = if verb == "transfer" {
-            rest.rsplit_once(" mula sa ").or_else(|| rest.rsplit_once(" from "))
-        } else {
-            rest.rsplit_once(" sa ").or_else(|| rest.rsplit_once(" at "))
-        }.ok_or("Sabihin ang lokasyon. Para sa lipat, gamitin ang “mula sa Lokasyon papuntang Destinasyon”.")?;
-        let (place, destination) = if verb == "transfer" {
-            let (origin, target) = route.split_once(" papunta sa ")
-                .or_else(|| route.split_once(" papuntang "))
-                .or_else(|| route.split_once(" to "))
-                .or_else(|| route.split_once(" sa "))
-                .ok_or("Sabihin kung saan ililipat ang stock.")?;
-            (origin, Some(target))
-        } else {
-            (route, None)
-        };
-        let label = label.strip_prefix("na ").or_else(|| label.strip_prefix("ng ")).unwrap_or(label);
-        let selected_item = unique_match(items, label)
-            .ok_or("Walang eksaktong item na tugma. Gamitin ang pangalan nito sa catalog at alisin ang unit.")?;
-        let location_label = |name: &str| match name.trim() {
-            "kusina" => "kitchen".to_owned(),
-            "kape bar" | "café bar" => "cafe bar".to_owned(),
-            other => other.to_owned(),
-        };
-        let selected_place = unique_match(locations, place).or_else(|| unique_match(locations, &location_label(place)))
-            .ok_or("Walang eksaktong lokasyon na tugma. Tingnan ang pangalan sa listahan.")?;
-        let selected_destination = destination.map(|target| unique_match(locations, target)
-            .or_else(|| unique_match(locations, &location_label(target)))
-            .ok_or("Walang eksaktong destinasyon na tugma.")).transpose()?;
-        let place_id = field(selected_place, "id");
-        let dest_id = selected_destination.map_or("", |row| field(row, "id"));
-        if dest_id == place_id { return Err("Choose two different locations for a transfer.".into()); }
-        Ok([verb.to_owned(), amount, field(selected_item, "id").to_owned(), place_id.to_owned(),
-            dest_id.to_owned(), field(selected_item, "base_unit").to_owned()])
+        found.into_iter().map(|(_,row)| row).collect()
     }
 
     fn centavos(input: &str) -> Option<i64> {
@@ -197,29 +149,22 @@ mod web {
         let unit = RwSignal::new("pcs".to_owned());
         let category = RwSignal::new(String::new());
         let categories = RwSignal::new(Vec::<Value>::new());
-        let command = RwSignal::new(String::new());
-        let command_result = RwSignal::new(String::new());
-        let review_command = move |event: leptos::ev::SubmitEvent| {
-            event.prevent_default();
-            match draft_command(&command.get_untracked(), &items.get_untracked(), &locations.get_untracked()) {
-                Ok([verb, amount, item_id, location_id, destination_id, base_unit]) => {
-                    let message = format!("Draft ready. Review the fields below. Quantity is in {base_unit}.");
-                    more_actions.set(!matches!(verb.as_str(), "use" | "receive"));
-                    action.set(verb);
-                    quantity.set(amount);
-                    item.set(item_id);
-                    location.set(location_id);
-                    destination.set(destination_id);
-                    supplier.set(String::new());
-                    invoice.set(String::new());
-                    expiry.set(String::new());
-                    cost.set(String::new());
-                    command_result.set(message);
-                }
-                Err(error) => command_result.set(error),
-            }
-        };
-        let stock_search = RwSignal::new(String::new());
+        let stock_query = RwSignal::new(String::new());
+        let stock_order = RwSignal::new("asc".to_owned());
+        let catalog_query = RwSignal::new(String::new());
+        let catalog_order = RwSignal::new("asc".to_owned());
+        let history_query = RwSignal::new(String::new());
+        let history_order = RwSignal::new("original".to_owned());
+        let report_query = RwSignal::new(String::new());
+        let report_order = RwSignal::new("asc".to_owned());
+        let delivery_query = RwSignal::new(String::new());
+        let delivery_order = RwSignal::new("original".to_owned());
+        let count_query = RwSignal::new(String::new());
+        let count_order = RwSignal::new("original".to_owned());
+        let team_query = RwSignal::new(String::new());
+        let team_order = RwSignal::new("asc".to_owned());
+        let picker_query = RwSignal::new(String::new());
+        let picker_order = RwSignal::new("asc".to_owned());
 
         let login = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
@@ -418,16 +363,11 @@ mod web {
                             <div><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></div>
                         </div>
                         <div class="dashboard-grid">
-                        <section class="panel" id="stock" hidden=move || active_tab.get()!="stock"><h2>"Current stock"</h2>
-                        <label class="search">"Search stock"<input type="search" placeholder="Item or location" on:input=move |event| stock_search.set(event_target_value(&event))/></label>
+                        <section class="panel" id="stock" hidden=move || active_tab.get()!="stock"><h2>"Current stock"</h2>{list_controls("Item or location",stock_query,stock_order)}
                         <Show when=move || stock.get().is_empty()><p class="empty">"No stock recorded yet. Receive stock to see it here."</p></Show>
                         <div class="table-wrap">
                         <table><thead><tr><th>"Item"</th><th>"Location"</th><th>"Quantity"</th></tr></thead>
-                        <tbody>{move || stock.get().into_iter().filter(|row| {
-                            let query = stock_search.get().trim().to_lowercase();
-                            name(&items.get(), field(row,"item_id")).to_lowercase().contains(&query)
-                                || name(&locations.get(), field(row,"location_id")).to_lowercase().contains(&query)
-                        }).map(|row| view! {
+                        <tbody>{move || find_rows(stock.get(),&stock_query.get(),&stock_order.get(),|row| name(&items.get(),field(row,"item_id")),|row| name(&locations.get(),field(row,"location_id"))).into_iter().map(|row| view! {
                             <tr><td>{name(&items.get(), field(&row,"item_id"))}</td>
                                 <td>{name(&locations.get(), field(&row,"location_id"))}</td>
                                 <td>{row["quantity"].to_string()}</td></tr>
@@ -484,24 +424,7 @@ mod web {
                                 <button type="button" class="new-product" on:click=move |_| { catalog_open.set(true); active_tab.set("catalog"); }><strong>"Bagong item"</strong><span>"Idagdag sa catalog"</span></button>
                             </Show>
                         </div>
-                        <details class="command-details"><summary>"Mag-type o magsalita"</summary>
-                        <form class="command-box" on:submit=review_command>
-                            <label for="stock-command">"Type or say a command"</label>
-                            <p id="command-help" class="hint">"Examples: receive 5 Milk at Kitchen · transfer 2 Cups from Dry Storage to Cafe/Bar. Tagalog: Gumamit ng dalawang Milk sa kusina. Use the item’s base unit."</p>
-                            <input id="stock-command" aria-describedby="command-help" maxlength="240" required
-                                placeholder="use 2 Milk at Kitchen" on:input=move |event| {
-                                    command.set(event_target_value(&event));
-                                    command_result.set(String::new());
-                                }/>
-                            <div class="command-controls">
-                                <label>"Voice language"<select id="voice-language"><option value="fil-PH">"Filipino / Taglish"</option><option value="en-PH">"English"</option></select></label>
-                                <button type="button" class="secondary" id="voice-command" aria-pressed="false">"Speak"</button>
-                                <button disabled=move || busy.get()>"Review command"</button>
-                            </div>
-                            <p class="hint" id="voice-status" role="status"></p>
-                            <p class="hint" role="status">{move || command_result.get()}</p>
-                        </form>
-                        </details><form class="stock-entry" aria-label="Review and save stock action" on:submit=submit>
+<form class="stock-entry" aria-label="Review and save stock action" on:submit=submit>
                             <button type="button" class="secondary" aria-expanded=move || more_actions.get().to_string()
                                 on:click=move |_| {
                                     if more_actions.get_untracked() {
@@ -518,6 +441,7 @@ mod web {
                                 <option value="waste">"Waste"</option>
                                 <option value="transfer">"Transfer"</option><option value="count">"Submit count"</option>
                             </select></label></Show>
+                            {list_controls("Find an item",picker_query,picker_order)}
                             <label>"Piliin ang item"<select required prop:value=move || item.get() on:change=move |e| {
                                 let selected = event_target_value(&e);
                                 let default = items.get_untracked().into_iter().find(|row| field(row,"id")==selected)
@@ -526,7 +450,18 @@ mod web {
                                 location.set(default);
                             }>
                                 <option value="">"Choose item"</option>
-                                {move || items.get().into_iter().map(|row| view! {
+                                {move || {
+                                    let all = items.get();
+                                    let selected = item.get();
+                                    let mut results = find_rows(all.clone(),&picker_query.get(),&picker_order.get(),
+                                        |row| field(row,"name").to_owned(),|row| field(row,"base_unit").to_owned());
+                                    if !selected.is_empty() && !results.iter().any(|row| field(row,"id")==selected) {
+                                        if let Some(current) = all.into_iter().find(|row| field(row,"id")==selected) {
+                                            results.insert(0,current);
+                                        }
+                                    }
+                                    results
+                                }.into_iter().map(|row| view! {
                                     <option value=field(&row,"id").to_owned()>{format!("{} ({})",field(&row,"name"),field(&row,"base_unit"))}</option>
                                 }).collect_view()}
                             </select></label>
@@ -555,15 +490,15 @@ mod web {
                                 "use" => "I-save ang nagamit", "receive" => "I-save ang restock", _ => "Save stock action"
                             }}</button>
                         </form>
-                        </section></div><div class="history-grid" hidden=move || active_tab.get()!="history"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>
+                        </section></div><div class="history-grid" hidden=move || active_tab.get()!="history"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>{list_controls("Product, supplier, or expiry date",delivery_query,delivery_order)}
                         <Show when=move || deliveries.get().is_empty()><p class="empty">"Delivery receipts will appear here."</p></Show>
-                        <ul>{move || deliveries.get().into_iter().map(|row| view! {
+                        <ul>{move || find_rows(deliveries.get(),&delivery_query.get(),&delivery_order.get(),|row| name(&items.get(),field(&row["stock_movements"],"item_id")),|row| format!("{} {}",field(row,"supplier_name"),field(row,"expires_on"))).into_iter().map(|row| view! {
                             <li>{format!("{} · {} · {}",name(&items.get(),field(&row["stock_movements"],"item_id")),
                                 field(&row,"supplier_name"),row["expires_on"].as_str().unwrap_or("No expiry date"))}</li>
                         }).collect_view()}</ul>
-                        </section></div><section class="panel workbook-panel" id="counts" hidden=move || active_tab.get()!="counts"><h2>{move || if role.get()=="staff" {"My stock counts"} else {"Review stock counts"}}</h2>
+                        </section></div><section class="panel workbook-panel" id="counts" hidden=move || active_tab.get()!="counts"><h2>{move || if role.get()=="staff" {"My stock counts"} else {"Review stock counts"}}</h2>{list_controls("Product, location, or count status",count_query,count_order)}
                         <Show when=move || counts.get().is_empty()><p class="empty">"Submitted counts will appear here."</p></Show>
-                        <ul>{move || counts.get().into_iter().map(|row| {
+                        <ul>{move || find_rows(counts.get(),&count_query.get(),&count_order.get(),|row| name(&items.get(),field(row,"item_id")),|row| format!("{} {}",name(&locations.get(),field(row,"location_id")),if row["approved_at"].is_null() {"pending"} else {"approved"})).into_iter().map(|row| {
                             let id = StoredValue::new(field(&row,"id").to_owned());
                             let pending=row["approved_at"].is_null();
                             view! { <li>
@@ -577,10 +512,10 @@ mod web {
                         }).collect_view()}</ul>
                         </section>
                         <section class="panel workbook-panel" id="product-master" hidden=move || active_tab.get()!="catalog">
-                            <div class="section-heading"><h2>"Product Master"</h2><Show when=move || role.get()!="staff" && !catalog_open.get()><button type="button" on:click=move |_| catalog_open.set(true)>"Bagong item"</button></Show></div><p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
+                            <div class="section-heading"><h2>"Product Master"</h2><Show when=move || role.get()!="staff" && !catalog_open.get()><button type="button" on:click=move |_| catalog_open.set(true)>"Bagong item"</button></Show></div>{list_controls("Product, drawer, or unit",catalog_query,catalog_order)}<p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
                             <div class="table-wrap"><table class="workbook-table">
                             <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Cost per unit"</th><th>"Price per unit"</th><th>"Drawer"</th><th>"Reorder level"</th></tr></thead>
-                            <tbody>{move || items.get().into_iter().map(|row| view! {
+                            <tbody>{move || find_rows(items.get(),&catalog_query.get(),&catalog_order.get(),|row| field(row,"name").to_owned(),|row| format!("{} {}",field(row,"drawer_number"),field(row,"base_unit"))).into_iter().map(|row| view! {
                                 <tr><td>{field(&row,"name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
                                     <td>{pesos(&row["cost_per_base_unit_centavos"])}</td><td>{pesos(&row["selling_price_centavos"])}</td>
                                     <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td>
@@ -588,19 +523,19 @@ mod web {
                             }).collect_view()}</tbody></table></div>
                         </section>
                         <section class="panel workbook-panel" id="movement-log" hidden=move || active_tab.get()!="history">
-                            <h2>"Stock In–Out history"</h2>
+                            <h2>"Stock In–Out history"</h2>{list_controls("Product, location, movement, or date",history_query,history_order)}
                             <p class="hint">"Latest 100 ledger entries. Quantities are shown in each item’s base unit."</p>
                             <button type="button" class="secondary" on:click=load_movements disabled=move || busy.get()>"Load recent movements"</button>
                             <div class="table-wrap"><table class="workbook-table">
                             <thead><tr><th>"Date and time (UTC)"</th><th>"Product"</th><th>"Location"</th><th>"Movement"</th><th>"Quantity"</th></tr></thead>
-                            <tbody>{move || movements.get().into_iter().map(|row| view! {
+                            <tbody>{move || find_rows(movements.get(),&history_query.get(),&history_order.get(),|row| name(&items.get(),field(row,"item_id")),|row| format!("{} {} {}",name(&locations.get(),field(row,"location_id")),field(row,"kind"),field(row,"created_at"))).into_iter().map(|row| view! {
                                 <tr><td>{field(&row,"created_at").to_owned()}</td><td>{name(&items.get(),field(&row,"item_id"))}</td>
                                     <td>{name(&locations.get(),field(&row,"location_id"))}</td>
                                     <td>{field(&row,"kind").replace('_'," ")}</td><td>{row["quantity"].to_string()}</td></tr>
                             }).collect_view()}</tbody></table></div>
                         </section>
                         <section class="panel workbook-panel" id="report" hidden=move || active_tab.get()!="report">
-                            <h2>"Inventory report"</h2>
+                            <h2>"Inventory report"</h2>{list_controls("Product, drawer, or unit",report_query,report_order)}
                             <p class="hint">"Date filters use Manila time. Stock cost and value use current unit prices. Leave dates blank for all recorded movements."</p>
                             <form class="report-filters" on:submit=run_report>
                                 <label>"From"<input type="date" prop:value=move || from.get() on:input=move |e| from.set(event_target_value(&e))/></label>
@@ -615,7 +550,7 @@ mod web {
                             <div class="table-wrap"><table class="workbook-table">
                             <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Opening"</th><th>"In"</th><th>"Out"</th><th>"Count adjustment"</th>
                                 <th>"Closing"</th><th>"Stock value"</th><th>"Stock cost"</th><th>"Reorder level"</th><th>"Reorder required"</th><th>"Drawer"</th></tr></thead>
-                            <tbody>{move || report.get().into_iter().map(|row| view! {
+                            <tbody>{move || find_rows(report.get(),&report_query.get(),&report_order.get(),|row| field(row,"product_name").to_owned(),|row| format!("{} {}",field(row,"drawer_number"),field(row,"base_unit"))).into_iter().map(|row| view! {
                                 <tr><td>{field(&row,"product_name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
                                     <td>{row["opening"].to_string()}</td><td>{row["stock_in"].to_string()}</td><td>{row["stock_out"].to_string()}</td>
                                     <td>{row["adjustments"].to_string()}</td><td>{row["closing"].to_string()}</td>
@@ -626,9 +561,9 @@ mod web {
                         </section>
                         <Show when=move || role.get()!="staff" && active_tab.get()=="team">
                             <section class="panel workbook-panel" id="team">
-                                <h2>"Team Access"</h2><p class="hint">"Enable or pause manager and staff accounts."</p>
+                                <h2>"Team Access"</h2>{list_controls("Name, role, or access status",team_query,team_order)}<p class="hint">"Enable or pause manager and staff accounts."</p>
                                 <div class="table-wrap"><table><thead><tr><th>"Name"</th><th>"Role"</th><th>"Access"</th><th>"Action"</th></tr></thead>
-                                <tbody>{move || team.get().into_iter().map(|member| {
+                                <tbody>{move || find_rows(team.get(),&team_query.get(),&team_order.get(),|row| field(row,"full_name").to_owned(),|row| format!("{} {}",field(row,"role"),if row["active"]==true {"active"} else {"paused"})).into_iter().map(|member| {
                                     let id = StoredValue::new(field(&member,"id").to_owned());
                                     let enabled = member["active"]==true;
                                     let manageable = field(&member,"role")!="owner" && field(&member,"id")!=current_profile.get();

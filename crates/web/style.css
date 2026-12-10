@@ -74,15 +74,10 @@ li button { margin: .35rem 0 0 .5rem; }
   .metrics span { font-size: .77rem; }
 }
 
-.command-box { padding: .85rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--paper); }
-.command-box .hint { margin: 0; font-size: .87rem; }
-.command-box p:empty { display: none; }
-.command-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
 
 .quick-actions { display: flex; flex-wrap: wrap; margin-block: .8rem; gap: .5rem; }
 .quick-actions button, .quick-actions a { display: inline-flex; flex: 1 0 auto; align-items: center; justify-content: center; min-height: 46px; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--card); color: var(--ink); font-weight: 700; text-decoration: none; }
 .quick-actions .chosen { border-color: var(--accent); background: var(--accent); color: #fff; }
-.command-details { border-block: 1px solid var(--border); margin-block: .8rem; }
 
 .workbook-panel { margin-top: 1rem; }
 .workbook-panel .table-wrap { margin-top: .75rem; }
@@ -119,7 +114,6 @@ li button { margin: .35rem 0 0 .5rem; }
 .stock-entry > label { font-size: 1rem; }
 .stock-entry input, .stock-entry select { min-height: 58px; }
 .stock-entry .save-stock { min-height: 60px; font-size: 1.05rem; }
-.command-details summary { min-height: 52px; display: list-item; padding-block: .65rem; }
 @media (max-width: 760px) {
   .dashboard-grid .action-panel { grid-row: 1; }
   .workspace { margin-top: 1rem; }
@@ -144,3 +138,6 @@ li button { margin: .35rem 0 0 .5rem; }
   .workspace-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .workspace-nav button { font-size: .83rem; white-space: normal; line-height: 1.2; padding-inline: .35rem; }
 }
+
+.list-controls { display: grid; grid-template-columns: minmax(0,1fr) minmax(9rem,12rem); gap: .75rem; align-items: end; margin-block: .85rem; }
+@media (max-width: 440px) { .list-controls { grid-template-columns: minmax(0,1fr); gap: .5rem; } }
