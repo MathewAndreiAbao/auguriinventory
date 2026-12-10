@@ -39,12 +39,13 @@ mod web {
     }
 
     async fn refresh(token: &str, inventory: RwSignal<Vec<Value>>, items: RwSignal<Vec<Value>>,
-        locations: RwSignal<Vec<Value>>, counts: RwSignal<Vec<Value>>, deliveries: RwSignal<Vec<Value>>) -> Result<(), String> {
-        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit,default_location_id&archived_at=is.null&order=name", token, None).await?);
+        locations: RwSignal<Vec<Value>>, counts: RwSignal<Vec<Value>>, deliveries: RwSignal<Vec<Value>>, report: RwSignal<Vec<Value>>) -> Result<(), String> {
+        let catalog = rows(request("/rest/v1/items?select=id,name,base_unit,default_location_id,drawer_number,reorder_level,cost_per_base_unit_centavos,selling_price_centavos&archived_at=is.null&order=name", token, None).await?);
         let places = rows(request("/rest/v1/locations?select=id,name&order=name", token, None).await?);
         let stock = rows(request("/rest/v1/v_current_stock?select=*", token, None).await?);
         let submitted = rows(request("/rest/v1/stock_counts?select=*&order=submitted_at.desc&limit=40", token, None).await?);
         let receipts = rows(request("/rest/v1/delivery_receipts?select=*,stock_movements(item_id,quantity)&order=expires_on.asc.nullslast&limit=100", token, None).await?);
+        report.set(rows(request("/rest/v1/rpc/inventory_period", token, Some(json!({}))).await?));
         items.set(catalog);
         locations.set(places);
         inventory.set(stock);
@@ -138,6 +139,24 @@ mod web {
             dest_id.to_owned(), field(selected_item, "base_unit").to_owned()])
     }
 
+    fn centavos(input: &str) -> Option<i64> {
+        let (whole, fraction) = input.split_once('.').unwrap_or((input, ""));
+        if whole.is_empty() || fraction.len() > 2
+            || !whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let fraction = format!("{fraction:0<2}").parse::<i64>().ok()?;
+        whole.parse::<i64>().ok()?.checked_mul(100)?.checked_add(fraction)
+    }
+
+    fn pesos(value: &Value) -> String {
+        value.as_i64().map(|cents| {
+            let absolute = cents.unsigned_abs();
+            let sign = if cents < 0 { "-" } else { "" };
+            format!("{sign}₱{}.{:02}", absolute / 100, absolute % 100)
+        }).unwrap_or_else(|| "—".into())
+    }
+
     #[component]
     pub fn App() -> impl IntoView {
         let token = RwSignal::new(String::new());
@@ -149,6 +168,14 @@ mod web {
         let items = RwSignal::new(Vec::<Value>::new());
         let locations = RwSignal::new(Vec::<Value>::new());
         let stock = RwSignal::new(Vec::<Value>::new());
+        let report = RwSignal::new(Vec::<Value>::new());
+        let movements = RwSignal::new(Vec::<Value>::new());
+        let from = RwSignal::new(String::new());
+        let through = RwSignal::new(String::new());
+        let drawer = RwSignal::new(String::new());
+        let reorder = RwSignal::new(String::new());
+        let sale = RwSignal::new(String::new());
+        let item_cost = RwSignal::new(String::new());
         let counts = RwSignal::new(Vec::<Value>::new());
         let deliveries = RwSignal::new(Vec::<Value>::new());
         let item = RwSignal::new(String::new());
@@ -206,7 +233,7 @@ mod web {
                     let profiles = rows(request(&format!("/rest/v1/profiles?select=role,active&id=eq.{user}"), &access, None).await?);
                     let profile = profiles.first().filter(|profile| profile["active"] == true)
                         .ok_or_else(|| "Ask your manager to activate your inventory profile.".to_owned())?;
-                    refresh(&access, stock, items, locations, counts, deliveries).await?;
+                    refresh(&access, stock, items, locations, counts, deliveries, report).await?;
                     categories.set(rows(request("/rest/v1/categories?select=id,name&order=name",&access,None).await?));
                     role.set(field(profile, "role").to_owned());
                     token.set(access);
@@ -226,9 +253,11 @@ mod web {
                 let access = token.get_untracked();
                 let result = request(path, &access, Some(payload)).await;
                 match result {
-                    Ok(response) => match refresh(&access, stock, items, locations, counts, deliveries).await {
+                    Ok(response) => match refresh(&access, stock, items, locations, counts, deliveries, report).await {
                         Ok(()) => {
                             quantity.set(String::new());
+                            from.set(String::new());
+                            through.set(String::new());
                             if path.starts_with("/rest/v1/items?") {
                                 if let Some(created) = response.as_array().and_then(|rows| rows.first()) {
                                     item.set(field(created, "id").to_owned());
@@ -244,6 +273,42 @@ mod web {
                         },
                         Err(error) => notice.set(format!("Saved. Refresh failed: {error}")),
                     },
+                    Err(error) => notice.set(error),
+                }
+                busy.set(false);
+            });
+        };
+
+        let run_report = move |event: leptos::ev::SubmitEvent| {
+            event.prevent_default();
+            if busy.get_untracked() { return; }
+            let start = from.get_untracked();
+            let end = through.get_untracked();
+            if !start.is_empty() && !end.is_empty() && start > end {
+                notice.set("The start date must be on or before the end date.".into());
+                return;
+            }
+            busy.set(true);
+            spawn_local(async move {
+                let access = token.get_untracked();
+                let result = request("/rest/v1/rpc/inventory_period", &access, Some(json!({
+                    "p_start": (!start.is_empty()).then_some(start), "p_end": (!end.is_empty()).then_some(end)
+                }))).await;
+                match result {
+                    Ok(data) => { report.set(rows(data)); notice.set("Report updated.".into()); }
+                    Err(error) => notice.set(error),
+                }
+                busy.set(false);
+            });
+        };
+
+        let load_movements = move |_: leptos::ev::MouseEvent| {
+            if busy.get_untracked() { return; }
+            busy.set(true);
+            spawn_local(async move {
+                let result = request("/rest/v1/stock_movements?select=item_id,location_id,kind,quantity,created_at&order=created_at.desc,id.desc&limit=100", &token.get_untracked(), None).await;
+                match result {
+                    Ok(data) => movements.set(rows(data)),
                     Err(error) => notice.set(error),
                 }
                 busy.set(false);
@@ -295,7 +360,7 @@ mod web {
                             token.set(String::new());
                             notice.set(String::new());
                         }>"Sign out"</button></div>
-                        <nav class="workspace-nav" aria-label="Inventory sections"><a href="#stock">"Stock"</a><a href="#actions">"Record stock"</a><a href="#deliveries">"Deliveries"</a><a href="#counts">"Counts"</a></nav>
+                        <nav class="workspace-nav" aria-label="Inventory sections"><a href="#stock">"Inventory"</a><a href="#actions">"Stock In–Out"</a><a href="#product-master">"Product Master"</a><a href="#movement-log">"History"</a><a href="#report">"Report"</a><a href="#deliveries">"Deliveries"</a><a href="#counts">"Counts"</a></nav>
                         <div class="metrics"><a href="#stock"><span>"Catalog items"</span><strong>{move || items.get().len()}</strong></a><a href="#deliveries"><span>"Delivery receipts"</span><strong>{move || deliveries.get().len()}</strong></a><a href="#counts"><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></a></div>
                         <div class="dashboard-grid">
                         <section class="panel" id="stock"><h2>"Current stock"</h2>
@@ -316,8 +381,20 @@ mod web {
                             <section class="panel catalog" id="new-item"><h2>"Bagong item"</h2><p class="hint">"Idagdag muna sa catalog, pagkatapos ay i-restock."</p><Show when=move || catalog_open.get()>
                             <form on:submit=move |event: leptos::ev::SubmitEvent| {
                                 event.prevent_default();
+                                let threshold = reorder.get_untracked().parse::<f64>().unwrap_or(0.0);
+                                let cost_text = item_cost.get_untracked();
+                                let sale_text = sale.get_untracked();
+                                let Some(cost_amount) = centavos(if cost_text.is_empty() { "0" } else { &cost_text }) else {
+                                    notice.set("Enter a valid cost in pesos.".into()); return;
+                                };
+                                let sale_amount = centavos(&sale_text);
+                                if !sale_text.is_empty() && sale_amount.is_none() {
+                                    notice.set("Enter a valid price in pesos.".into()); return;
+                                }
                                 write("/rest/v1/items?select=id",json!({"name":new_item.get_untracked(),"base_unit":unit.get_untracked(),
-                                    "category_id":category.get_untracked(),"default_location_id":default_location.get_untracked()}));
+                                    "category_id":category.get_untracked(),"default_location_id":default_location.get_untracked(),
+                                    "drawer_number":drawer.get_untracked(),"reorder_level":threshold,"par_level":threshold,
+                                    "cost_per_base_unit_centavos":cost_amount,"selling_price_centavos":sale_amount}));
                             }>
                                 <label>"Name"<input required maxlength="120" on:input=move |e| new_item.set(event_target_value(&e))/></label>
                                 <label>"Base unit"<select on:change=move |e| unit.set(event_target_value(&e))>
@@ -335,6 +412,10 @@ mod web {
                                         <option value=field(&row,"id").to_owned()>{field(&row,"name").to_owned()}</option>
                                     }).collect_view()}
                                 </select></label>
+                                <label>"Cost per unit (₱)"<input type="number" min="0" step="0.01" on:input=move |e| item_cost.set(event_target_value(&e))/></label>
+                                <label>"Price per unit (₱)"<input type="number" min="0" step="0.01" on:input=move |e| sale.set(event_target_value(&e))/></label>
+                                <label>"Drawer number"<input maxlength="40" on:input=move |e| drawer.set(event_target_value(&e))/></label>
+                                <label>"Reorder level"<input type="number" min="0" step="0.001" on:input=move |e| reorder.set(event_target_value(&e))/></label>
                                 <button disabled=move || busy.get()>"Add item"</button>
                             </form></Show></section>
                         </Show>
@@ -440,6 +521,54 @@ mod web {
                             </li> }
                         }).collect_view()}</ul>
                         </section></div>
+                        <section class="panel workbook-panel" id="product-master">
+                            <h2>"Product Master"</h2><p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
+                            <div class="table-wrap"><table class="workbook-table">
+                            <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Cost per unit"</th><th>"Price per unit"</th><th>"Drawer"</th><th>"Reorder level"</th></tr></thead>
+                            <tbody>{move || items.get().into_iter().map(|row| view! {
+                                <tr><td>{field(&row,"name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
+                                    <td>{pesos(&row["cost_per_base_unit_centavos"])}</td><td>{pesos(&row["selling_price_centavos"])}</td>
+                                    <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td>
+                                    <td>{row["reorder_level"].to_string()}</td></tr>
+                            }).collect_view()}</tbody></table></div>
+                        </section>
+                        <section class="panel workbook-panel" id="movement-log">
+                            <h2>"Stock In–Out history"</h2>
+                            <p class="hint">"Latest 100 ledger entries. Quantities are shown in each item’s base unit."</p>
+                            <button type="button" class="secondary" on:click=load_movements disabled=move || busy.get()>"Load recent movements"</button>
+                            <div class="table-wrap"><table class="workbook-table">
+                            <thead><tr><th>"Date and time (UTC)"</th><th>"Product"</th><th>"Location"</th><th>"Movement"</th><th>"Quantity"</th></tr></thead>
+                            <tbody>{move || movements.get().into_iter().map(|row| view! {
+                                <tr><td>{field(&row,"created_at").to_owned()}</td><td>{name(&items.get(),field(&row,"item_id"))}</td>
+                                    <td>{name(&locations.get(),field(&row,"location_id"))}</td>
+                                    <td>{field(&row,"kind").replace('_'," ")}</td><td>{row["quantity"].to_string()}</td></tr>
+                            }).collect_view()}</tbody></table></div>
+                        </section>
+                        <section class="panel workbook-panel" id="report">
+                            <h2>"Inventory report"</h2>
+                            <p class="hint">"Date filters use Manila time. Stock cost and value use current unit prices. Leave dates blank for all recorded movements."</p>
+                            <form class="report-filters" on:submit=run_report>
+                                <label>"From"<input type="date" prop:value=move || from.get() on:input=move |e| from.set(event_target_value(&e))/></label>
+                                <label>"Through"<input type="date" prop:value=move || through.get() on:input=move |e| through.set(event_target_value(&e))/></label>
+                                <button disabled=move || busy.get()>"Run report"</button>
+                            </form>
+                            <div class="metrics report-metrics">
+                                <div><span>"Needs reorder"</span><strong>{move || report.get().iter().filter(|row| row["reorder_required"] == true).count()}</strong></div>
+                                <div><span>"Out of stock"</span><strong>{move || report.get().iter().filter(|row| row["closing"].as_f64().is_some_and(|q| q <= 0.0)).count()}</strong></div>
+                                <div><span>"Total stock cost"</span><strong>{move || pesos(&json!(report.get().iter().filter_map(|row| row["cost_centavos"].as_i64()).fold(0_i64,i64::saturating_add)))}</strong></div>
+                            </div>
+                            <div class="table-wrap"><table class="workbook-table">
+                            <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Opening"</th><th>"In"</th><th>"Out"</th><th>"Count adjustment"</th>
+                                <th>"Closing"</th><th>"Stock value"</th><th>"Stock cost"</th><th>"Reorder level"</th><th>"Reorder required"</th><th>"Drawer"</th></tr></thead>
+                            <tbody>{move || report.get().into_iter().map(|row| view! {
+                                <tr><td>{field(&row,"product_name").to_owned()}</td><td>{field(&row,"base_unit").to_owned()}</td>
+                                    <td>{row["opening"].to_string()}</td><td>{row["stock_in"].to_string()}</td><td>{row["stock_out"].to_string()}</td>
+                                    <td>{row["adjustments"].to_string()}</td><td>{row["closing"].to_string()}</td>
+                                    <td>{pesos(&row["value_centavos"])}</td><td>{pesos(&row["cost_centavos"])}</td>
+                                    <td>{row["reorder_level"].to_string()}</td><td>{if row["reorder_required"] == true {"Yes"} else {"No"}}</td>
+                                    <td>{row["drawer_number"].as_str().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()}</td></tr>
+                            }).collect_view()}</tbody></table></div>
+                        </section>
                     }>
                         <div class="login-layout"><div class="login-intro"><h1>"Keep your cafe in stock."</h1><p>"Check what’s on hand, receive deliveries, and record stock changes in one place."</p></div><div class="login-card"><h2>"Sign in"</h2><p class="hint">"Use your Auguri Inventory account."</p>
                         <form on:submit=login>

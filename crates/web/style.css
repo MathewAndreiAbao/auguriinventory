@@ -83,3 +83,12 @@ li button { margin: .35rem 0 0 .5rem; }
 .quick-actions button, .quick-actions a { display: inline-flex; flex: 1 0 auto; align-items: center; justify-content: center; min-height: 46px; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--card); color: var(--ink); font-weight: 700; text-decoration: none; }
 .quick-actions .chosen { border-color: var(--accent); background: var(--accent); color: #fff; }
 .command-details { border-block: 1px solid var(--border); margin-block: .8rem; }
+
+.workbook-panel { margin-top: 1rem; }
+.workbook-panel .table-wrap { margin-top: .75rem; }
+.workbook-table th { white-space: nowrap; }
+.workbook-table td { white-space: nowrap; }
+.report-filters { display: flex; flex-wrap: wrap; align-items: end; }
+.report-metrics { margin-top: 1rem; }
+.report-metrics > div { display: grid; gap: .35rem; padding: .75rem; border: 1px solid var(--border); border-radius: .75rem; }
+.report-metrics strong { font-size: clamp(1rem, 3vw, 1.6rem); overflow-wrap: anywhere; }
