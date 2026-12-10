@@ -183,6 +183,7 @@ mod web {
         let destination = RwSignal::new(String::new());
         let action = RwSignal::new("use".to_owned());
         let catalog_open = RwSignal::new(false);
+        let active_tab = RwSignal::new("actions");
         let more_actions = RwSignal::new(false);
         let quantity = RwSignal::new(String::new());
         let supplier = RwSignal::new(String::new());
@@ -265,6 +266,7 @@ mod web {
                                     action.set("receive".into());
                                     more_actions.set(false);
                                     catalog_open.set(false);
+                                    active_tab.set("actions");
                                 }
                                 notice.set("Idinagdag ang item. Puwede mo na itong i-restock.".into());
                             } else {
@@ -355,15 +357,28 @@ mod web {
                 <section class="workspace">
                     <p class="notice" role="status">{move || notice.get()}</p>
                     <Show when=move || token.get().is_empty() fallback=move || view! {
-                        <div class="workspace-heading"><div><h1>"Inventory overview"</h1><p>"Track stock, deliveries, and counts across your cafe."</p></div>
+                        <div class="workspace-heading"><div><h1>"Inventory workspace"</h1></div>
                         <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| {
                             token.set(String::new());
                             notice.set(String::new());
                         }>"Sign out"</button></div>
-                        <nav class="workspace-nav" aria-label="Inventory sections"><a href="#stock">"Inventory"</a><a href="#actions">"Stock In–Out"</a><a href="#product-master">"Product Master"</a><a href="#movement-log">"History"</a><a href="#report">"Report"</a><a href="#deliveries">"Deliveries"</a><a href="#counts">"Counts"</a></nav>
-                        <div class="metrics"><a href="#stock"><span>"Catalog items"</span><strong>{move || items.get().len()}</strong></a><a href="#deliveries"><span>"Delivery receipts"</span><strong>{move || deliveries.get().len()}</strong></a><a href="#counts"><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></a></div>
+                        <nav class="workspace-nav" aria-label="Inventory sections">
+                            {[
+                                ("actions", "Stock Actions"), ("stock", "Inventory"),
+                                ("catalog", "Product Master"), ("history", "History"), ("report", "Reports"),
+                            ].into_iter().map(|(id, label)| view! {
+                                <button type="button" class:active=move || active_tab.get()==id
+                                    aria-current=move || if active_tab.get()==id {"page"} else {"false"}
+                                    on:click=move |_| active_tab.set(id)>{label}</button>
+                            }).collect_view()}
+                        </nav>
+                        <div class="metrics tab-metrics" hidden=move || active_tab.get()!="stock">
+                            <div><span>"Products"</span><strong>{move || items.get().len()}</strong></div>
+                            <div><span>"Delivery receipts"</span><strong>{move || deliveries.get().len()}</strong></div>
+                            <div><span>"Pending counts"</span><strong>{move || counts.get().iter().filter(|row| row["approved_at"].is_null()).count()}</strong></div>
+                        </div>
                         <div class="dashboard-grid">
-                        <section class="panel" id="stock"><h2>"Current stock"</h2>
+                        <section class="panel" id="stock" hidden=move || active_tab.get()!="stock"><h2>"Current stock"</h2>
                         <label class="search">"Search stock"<input type="search" placeholder="Item or location" on:input=move |event| stock_search.set(event_target_value(&event))/></label>
                         <Show when=move || stock.get().is_empty()><p class="empty">"No stock recorded yet. Receive stock to see it here."</p></Show>
                         <div class="table-wrap">
@@ -378,7 +393,7 @@ mod web {
                                 <td>{row["quantity"].to_string()}</td></tr>
                         }).collect_view()}</tbody></table></div></section>
                         <Show when=move || role.get() != "staff">
-                            <section class="panel catalog" id="new-item"><h2>"Bagong item"</h2><p class="hint">"Idagdag muna sa catalog, pagkatapos ay i-restock."</p><Show when=move || catalog_open.get()>
+                            <section class="panel catalog" id="new-item" hidden=move || active_tab.get()!="catalog" || !catalog_open.get()><h2>"Bagong item"</h2><p class="hint">"Idagdag muna sa catalog, pagkatapos ay i-restock."</p><Show when=move || catalog_open.get()>
                             <form on:submit=move |event: leptos::ev::SubmitEvent| {
                                 event.prevent_default();
                                 let threshold = reorder.get_untracked().parse::<f64>().unwrap_or(0.0);
@@ -419,14 +434,14 @@ mod web {
                                 <button disabled=move || busy.get()>"Add item"</button>
                             </form></Show></section>
                         </Show>
-                        <section class="panel action-panel" id="actions"><div class="action-heading"><h2>"Ano ang gagawin mo?"</h2><p class="hint">"Pumili ng action, item, at dami."</p></div>
+                        <section class="panel action-panel" id="actions" hidden=move || active_tab.get()!="actions"><div class="action-heading"><h2>"Ano ang gagawin mo?"</h2><p class="hint">"Pumili ng action, item, at dami."</p></div>
                         <div class="quick-actions" aria-label="Common stock actions">
                             <button type="button" class:chosen=move || action.get()=="use" aria-pressed=move || (action.get()=="use").to_string()
                                 on:click=move |_| { action.set("use".into()); more_actions.set(false); catalog_open.set(false); }><strong>"Nagamit"</strong><span>"Bawas sa stock"</span></button>
                             <button type="button" class:chosen=move || action.get()=="receive" aria-pressed=move || (action.get()=="receive").to_string()
                                 on:click=move |_| { action.set("receive".into()); more_actions.set(false); catalog_open.set(false); }><strong>"Restock"</strong><span>"Dagdag sa stock"</span></button>
                             <Show when=move || role.get()!="staff">
-                                <a href="#new-item" on:click=move |_| catalog_open.set(true)><strong>"Bagong item"</strong><span>"Idagdag sa catalog"</span></a>
+                                <button type="button" class="new-product" on:click=move |_| { catalog_open.set(true); active_tab.set("catalog"); }><strong>"Bagong item"</strong><span>"Idagdag sa catalog"</span></button>
                             </Show>
                         </div>
                         <details class="command-details"><summary>"Mag-type o magsalita"</summary>
@@ -500,7 +515,7 @@ mod web {
                                 "use" => "I-save ang nagamit", "receive" => "I-save ang restock", _ => "Save stock action"
                             }}</button>
                         </form>
-                        </section></div><div class="history-grid"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>
+                        </section></div><div class="history-grid" hidden=move || active_tab.get()!="history"><section class="panel" id="deliveries"><h2>"Deliveries and expiry dates"</h2>
                         <Show when=move || deliveries.get().is_empty()><p class="empty">"Delivery receipts will appear here."</p></Show>
                         <ul>{move || deliveries.get().into_iter().map(|row| view! {
                             <li>{format!("{} · {} · {}",name(&items.get(),field(&row["stock_movements"],"item_id")),
@@ -521,8 +536,8 @@ mod web {
                             </li> }
                         }).collect_view()}</ul>
                         </section></div>
-                        <section class="panel workbook-panel" id="product-master">
-                            <h2>"Product Master"</h2><p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
+                        <section class="panel workbook-panel" id="product-master" hidden=move || active_tab.get()!="catalog">
+                            <div class="section-heading"><h2>"Product Master"</h2><Show when=move || role.get()!="staff" && !catalog_open.get()><button type="button" on:click=move |_| catalog_open.set(true)>"Bagong item"</button></Show></div><p class="hint">"Unit cost, selling price, drawer, and reorder level."</p>
                             <div class="table-wrap"><table class="workbook-table">
                             <thead><tr><th>"Product"</th><th>"Unit"</th><th>"Cost per unit"</th><th>"Price per unit"</th><th>"Drawer"</th><th>"Reorder level"</th></tr></thead>
                             <tbody>{move || items.get().into_iter().map(|row| view! {
@@ -532,7 +547,7 @@ mod web {
                                     <td>{row["reorder_level"].to_string()}</td></tr>
                             }).collect_view()}</tbody></table></div>
                         </section>
-                        <section class="panel workbook-panel" id="movement-log">
+                        <section class="panel workbook-panel" id="movement-log" hidden=move || active_tab.get()!="history">
                             <h2>"Stock In–Out history"</h2>
                             <p class="hint">"Latest 100 ledger entries. Quantities are shown in each item’s base unit."</p>
                             <button type="button" class="secondary" on:click=load_movements disabled=move || busy.get()>"Load recent movements"</button>
@@ -544,7 +559,7 @@ mod web {
                                     <td>{field(&row,"kind").replace('_'," ")}</td><td>{row["quantity"].to_string()}</td></tr>
                             }).collect_view()}</tbody></table></div>
                         </section>
-                        <section class="panel workbook-panel" id="report">
+                        <section class="panel workbook-panel" id="report" hidden=move || active_tab.get()!="report">
                             <h2>"Inventory report"</h2>
                             <p class="hint">"Date filters use Manila time. Stock cost and value use current unit prices. Leave dates blank for all recorded movements."</p>
                             <form class="report-filters" on:submit=run_report>
